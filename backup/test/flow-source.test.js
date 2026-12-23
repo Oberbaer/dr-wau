@@ -109,3 +109,27 @@ test('memory warning is reported distinctly from the serialized backup-size limi
  await assert.rejects(job(f.app,f.app.startExport()),/Speicherdruck/);
  assert.equal(f.app.exportBusy,false);assert.equal(f.app.transfers.items.size,0);
 });
+
+test('device settings are collected before retaining the Flow graph',async()=>{
+ const f=await fixture('en');
+ f.client.devices.getDevices=async()=>({a:{id:'a',name:'Synthetic device',settings:{interval:10}}});
+ const createReader=f.app.createBackupFlowReader;
+ let settingsReads=0, flowsRead=false;
+ f.client.devices.getDeviceSettingsObj=async()=>{
+  settingsReads++;
+  if(flowsRead)f.app.backupMemoryWarning();
+  return [{id:'interval',type:'number',value:0}];
+ };
+ f.app.createBackupFlowReader=async()=>{
+  flowsRead=true;
+  return createReader();
+ };
+ const result=await f.app.exportBackup();
+ assert(settingsReads>0);
+ assert(flowsRead);
+ assert(result.flows.length>0);
+ assert.equal(result.stats.devices,settingsReads);
+ assert.equal(result.inventory.devices.a.settings.interval,10);
+ assert.equal(f.app.memoryWarnings,0);
+ assert.equal(f.calls.writes.length,0);
+});

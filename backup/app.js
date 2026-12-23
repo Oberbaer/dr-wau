@@ -430,7 +430,9 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
     const initialWarnings=this.memoryWarnings;
     const checkDeadline=()=>{
       if(Date.now()-started>180000)throw Error(tr('Backup creation timed out safely. Try again later.'));
-      if(this.memoryWarnings>initialWarnings)throw Error(tr('Homey reported memory pressure. Backup creation was stopped safely.'));
+      if(this.memoryWarnings>initialWarnings){
+        throw Object.assign(Error(tr('Homey reported memory pressure. Backup creation was stopped safely.')),{code:'BACKUP_MEMORY_PRESSURE'});
+      }
     };
     const opts={$cache:false,$updateCache:false,$timeout:8000};
     progress('reading');
@@ -441,28 +443,6 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
     catch (_) {result.folders={};warnings.push('folders: data could not be read.');}
     snapshotBytes+=BoundedJSON.measure(result.folders,BoundedJSON.EXPORT_BYTES-snapshotBytes);
     checkDeadline();phase('folders',{count:Object.keys(result.folders).length,apiCalls});
-    const readFlows=await this.createBackupFlowReader();
-    for(const type of ['standard','advanced']){
-      let count=0;apiCalls++;
-      // No whole-response JSON string, SDK Item collection or second full Flow
-      // graph copy. A failed/truncated collection must abort the entire export.
-      await readFlows(type,async(id,record)=>{
-        checkDeadline();
-        const collection={[id]:record};
-        const flow=Backup.buildFlows(result.folders,type==='standard'?collection:{},type==='advanced'?collection:{},{owned:true})[0];
-        ExportPrivacy.assertSafeFlowArguments([flow]);
-        snapshotBytes+=BoundedJSON.measure(flow,BoundedJSON.EXPORT_BYTES-snapshotBytes);
-        flows.push(flow);count++;progress('flows',flows.length);
-        if(count%25===0){
-          phase(type+'-items',{processed:count,apiCalls});
-          await new Promise(resolve=>setTimeout(resolve,0));
-        }
-        checkDeadline();
-      },BoundedJSON.EXPORT_BYTES-snapshotBytes,checkDeadline);
-      checkDeadline();phase(type,{count,apiCalls});
-    }
-    if(!flows.length)throw new Error(tr('Flows konden niet worden opgehaald. Back-up is afgebroken.'));
-    Backup.validate(flows);
     const jobs = {
       devices: () => this.client.devices.getDevices(opts),
       zones: () => this.client.zones.getZones(opts),
@@ -483,7 +463,7 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
       snapshotBytes+=BoundedJSON.measure(result[key],BoundedJSON.EXPORT_BYTES-snapshotBytes);
       checkDeadline();phase(key,{count:Object.keys(result[key]||{}).length,apiCalls});
     }
-    phase('snapshot');progress('flows');
+    phase('snapshot');
     let betterLogicVariables = [];
     try {
       betterLogicVariables = await this.getBetterLogicVariables(()=>apiCalls++);
@@ -494,8 +474,8 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
         warnings.push('better-logic-library: data could not be read.');
       }
     }
-    BoundedJSON.measure(betterLogicVariables,BoundedJSON.EXPORT_BYTES-snapshotBytes);checkDeadline();
-    phase('flows',{count:flows.length});
+    snapshotBytes+=BoundedJSON.measure(betterLogicVariables,BoundedJSON.EXPORT_BYTES-snapshotBytes);
+    checkDeadline();
     const devices = safeCollection(result.devices, (d, id) => ({
       id: d.id || id,
       ...pick(d, ['name','class','zone','driverId','virtualClass','available','capabilities'])
@@ -564,6 +544,31 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
       id: a.id || id,
       ...pick(a, ['name','version','enabled','state','origin','channel','updateAvailable','crashed','crashCount'])
     }));
+    // Finish the inventory and device settings before retaining the full Flow graph.
+    progress('flows');
+    const readFlows=await this.createBackupFlowReader();
+    for(const type of ['standard','advanced']){
+      let count=0;apiCalls++;
+      // No whole-response JSON string, SDK Item collection or second full Flow
+      // graph copy. A failed/truncated collection must abort the entire export.
+      await readFlows(type,async(id,record)=>{
+        checkDeadline();
+        const collection={[id]:record};
+        const flow=Backup.buildFlows(result.folders,type==='standard'?collection:{},type==='advanced'?collection:{},{owned:true})[0];
+        ExportPrivacy.assertSafeFlowArguments([flow]);
+        snapshotBytes+=BoundedJSON.measure(flow,BoundedJSON.EXPORT_BYTES-snapshotBytes);
+        flows.push(flow);count++;progress('flows',flows.length);
+        if(count%25===0){
+          phase(type+'-items',{processed:count,apiCalls});
+          await new Promise(resolve=>setTimeout(resolve,0));
+        }
+        checkDeadline();
+      },BoundedJSON.EXPORT_BYTES-snapshotBytes,checkDeadline);
+      checkDeadline();phase(type,{count,apiCalls});
+    }
+    if(!flows.length)throw new Error(tr('Flows konden niet worden opgehaald. Back-up is afgebroken.'));
+    Backup.validate(flows);
+    phase('flows',{count:flows.length});
     let urlCredentialsRemoved=0;
     const backup={
       format: 'homey-backup-center', version: 5, createdAt: new Date().toISOString(),

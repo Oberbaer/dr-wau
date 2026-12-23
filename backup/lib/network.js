@@ -10,6 +10,7 @@ const messages={
  CONNECTION:'Could not connect to the network destination.',
  IO:'Network operation failed. Check the folder, permissions and protocol support.',
  BUSY:'A network backup is already running.',
+ BACKUP_MEMORY_PRESSURE:'Homey reported memory pressure. Backup creation was stopped safely.',
 };
 function networkError(code,detail){const base=messages[code]||messages.IO;return Object.assign(new Error(detail?base+' '+detail:base),{code:messages[code]?code:'IO'});}
 function runWorker(target,filename,body,operation,entry){

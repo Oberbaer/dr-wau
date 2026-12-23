@@ -32,6 +32,20 @@ test('backup success emits only safe tokens; failed event delivery cannot undo s
 test('failed upload is redacted and triggers failure only',async()=>{
  let event;const n=setup(async()=>{throw Error('server leaked test-secret');},async(...args)=>{event=args;});const [t]=n.save(target);await assert.rejects(n.backup(t.id),/Network operation failed/);assert.equal(event[0],'network_backup_failed');assert(!JSON.stringify(event).includes('test-secret'));assert.equal(n.busy,false);
 });
+test('a scheduled network backup reports memory pressure before contacting the destination',async()=>{
+ const {app,state}=await fixture('en');
+ const [destination]=app.network.save(target);
+ let uploads=0;
+ app.network.run=async()=>{uploads++;return {ok:true};};
+ app.createBackupFlowReader=async()=>async()=>{app.backupMemoryWarning();};
+ app.scheduler.now=()=>Date.parse('2026-11-27T01:02:00Z');
+ state.schedule={enabled:true,time:'02:02',weekdays:['5'],targetId:destination.id};
+ await app.scheduler.tick();
+ assert.equal(state.schedule.lastStatus,'error');
+ assert.match(state.schedule.lastError,/Homey reported memory pressure/);
+ assert.equal(uploads,0);
+ assert.equal(app.network.busy,false);
+});
 test('simultaneous uploads and mutations are rejected and recover after completion',async()=>{
  let resolve;const n=setup(()=>new Promise(r=>resolve=r));const [t]=n.save(target);const task=n.backup(t.id);await new Promise(r=>setImmediate(r));await assert.rejects(n.backup(t.id),/already running/);await assert.rejects(n.test(t.id),/already running/);assert.throws(()=>n.remove(t.id),/already running/);assert.throws(()=>n.save(target),/already running/);resolve({ok:true});await task;assert.equal(n.busy,false);
 });
