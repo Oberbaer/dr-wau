@@ -13,7 +13,7 @@ const reports = (count, intervalHours, lastAge = 25) => Array.from({ length: cou
 const learned = learnDevice({}, reports(85, 4).map(item => ({ ...item, source: 'interaction' })), NOW, false, 'activity');
 const learnedState = { schema: 1, devices: { 'contact-1': learned } };
 
-test('frequent contact learns 24-hour warning without claiming offline and recovers once', () => {
+test('frequent contact learns a 24-hour review threshold and recovers once after a warning', () => {
   assert.equal(learned.confidence, 'high');
   assert.equal(learned.sampleCount, 84);
   assert.equal(warningHours(learned, 'contact'), 24);
@@ -21,14 +21,18 @@ test('frequent contact learns 24-hour warning without claiming offline and recov
   assert.equal(evaluateBatteryDevices([contact(23)], {}, config, NOW, {}, {}, learnedState).pending.length, 0);
   const late = evaluateBatteryDevices([contact(25)], {}, config, NOW, {}, {}, learnedState);
   assert.equal(late.assessments[0].heartbeat.category, 'UNGEWOEHNLICH_STILL');
-  assert.match(late.pending[0].message, /keine bestätigte Meldung/);
-  assert.doesNotMatch(late.pending[0].message, /offline/i);
-  markDelivered(late.state, late.pending.map(item => item.key), NOW, ['timeline']);
-  assert.equal(evaluateBatteryDevices([contact(26)], late.state, config, NOW + HOUR, {}, {}, learnedState).pending.length, 0);
-  const recovered = evaluateBatteryDevices([contact(1)], late.state, config, NOW + HOUR, {}, {}, learnedState);
+  assert.equal(late.pending.length, 0);
+  const warnAt = NOW + 7 * 24 * HOUR;
+  const warned = evaluateBatteryDevices([contact(25)], late.state, config, warnAt, {}, {}, learnedState);
+  assert.match(warned.pending[0].message, /keine Kontaktänderung/);
+  assert.doesNotMatch(warned.pending[0].message, /offline/i);
+  markDelivered(warned.state, warned.pending.map(item => item.key), warnAt, ['timeline']);
+  assert.equal(evaluateBatteryDevices([contact(25)], warned.state, config, warnAt + HOUR, {}, {}, learnedState).pending.length, 0);
+  const reopened = contact(1); reopened.capabilitiesObj.alarm_contact.lastUpdated = warnAt + HOUR;
+  const recovered = evaluateBatteryDevices([reopened], warned.state, config, warnAt + HOUR, {}, {}, learnedState);
   assert.equal(recovered.pending.filter(item => item.kind === 'recovery').length, 1);
-  markDelivered(recovered.state, recovered.pending.map(item => item.key), NOW + HOUR, ['timeline']);
-  assert.equal(evaluateBatteryDevices([contact(1)], recovered.state, config, NOW + 2 * HOUR, {}, {}, learnedState).pending.length, 0);
+  markDelivered(recovered.state, recovered.pending.map(item => item.key), warnAt + HOUR, ['timeline']);
+  assert.equal(evaluateBatteryDevices([reopened], recovered.state, config, warnAt + 2 * HOUR, {}, {}, learnedState).pending.length, 0);
 });
 
 test('outage interval is not learned as normal and duplicate observations do not grow history', () => {
@@ -104,7 +108,8 @@ test('vacation expires, pauses selected silence warnings and keeps battery/avail
   assert.equal(evaluateBatteryDevices([contact(25)], {}, normal, NOW, {}, {}, learnedState).assessments[0].heartbeat.category, 'UNGEWOEHNLICH_STILL');
   const extended = normalizeConfig({ vacation, deviceProfiles: { 'contact-1': { vacationMode: 'extend', vacationFactor: 2 } } });
   assert.equal(evaluateBatteryDevices([contact(25)], {}, extended, NOW, {}, {}, learnedState).assessments[0].heartbeat.problem, null);
-  assert.equal(evaluateBatteryDevices([contact(49)], {}, extended, NOW, {}, {}, learnedState).assessments[0].heartbeat.category, 'UNGEWOEHNLICH_STILL');
+  const longerVacation = { ...extended, vacation: { enabled: true, until: new Date(NOW + 72 * HOUR).toISOString() } };
+  assert.equal(evaluateBatteryDevices([contact(25)], {}, longerVacation, NOW + 24 * HOUR, {}, {}, learnedState).assessments[0].heartbeat.category, 'UNGEWOEHNLICH_STILL');
   const sensor = { ...contact(25), id: 'sensor-1', capabilities: ['measure_humidity', 'measure_battery'], capabilitiesObj: { measure_humidity: cap(55, NOW - 25 * HOUR) } };
   const sensorLearning = { schema: 1, devices: { 'sensor-1': learned } };
   assert.equal(evaluateBatteryDevices([sensor], {}, normalizeConfig({ vacation }), NOW, {}, {}, sensorLearning).assessments[0].vacation.rule, 'normal');

@@ -3,12 +3,14 @@
 const Homey = require('homey');
 const { HomeyAPI } = require('homey-api');
 const { analyzeSnapshot, applyFindingAnnotations, findingId } = require('./lib/analyzer');
-const { evaluateBatteryDevices, isBatteryDevice, markDelivered, normalizeConfig, notificationRoutes } = require('./lib/battery-watchdog');
+const { evaluateBatteryDevices, isWatchedDevice, markDelivered, normalizeConfig, notificationRoutes } = require('./lib/battery-watchdog');
 const { isZoneExcluded, zoneMap } = require('./lib/zone-exclusions');
 const { collectHeartbeatInsights } = require('./lib/heartbeat-insights');
 const { updateLearningState } = require('./lib/device-learning');
 const { isVacationActive, vacationExpiryDelay } = require('./lib/vacation');
 const { notificationPrefix } = require('./lib/watchdog-messages');
+const { fromReport, fromDevices, backupHealth, casesFromBackup, groupProblems, updateHistory, displayProblems } = require('./lib/problem-center');
+const { diagnoseContext, readResources } = require('./lib/context-diagnostics');
 const BackupApp = require('./backup/app');
 const migration = require('./lib/config-migration');
 
@@ -21,6 +23,11 @@ const LEGACY_WATCHDOG_STATE_SETTING = 'battery_watchdog_state_v1';
 const WATCHDOG_STATE_SETTING = 'battery_watchdog_state_v2';
 const WATCHDOG_STATUS_SETTING = 'battery_watchdog_status_v1';
 const LEARNING_SETTING = 'device_learning_state_v1';
+const OBSERVATIONS_SETTING = 'device_observations_v1';
+const CASE_HISTORY_HEALTH = 'diagnosis_health_history_v1';
+const CASE_HISTORY_DEVICES = 'diagnosis_device_history_v1';
+const DIAGNOSIS_DELIVERY = 'diagnosis_delivery_v1';
+const DAY = 24 * 3600000;
 
 function restoreBaseReport(report) {
   if (!report) return null;
@@ -102,7 +109,8 @@ class DrWauApp extends Homey.App {
   }
 
   exportMigration() {
-    return migration.createExport(migration.readSettings(this.homey.settings), { sourceAppId: migration.APP_ID, sourceVersion: '1.0.0' });
+    return migration.createExport(migration.readSettings(this.homey.settings), { sourceAppId: migration.APP_ID,
+      sourceVersion: this.homey.app?.manifest?.version || require('./package.json').version });
   }
 
   previewMigration(document) {
@@ -138,10 +146,26 @@ class DrWauApp extends Homey.App {
   scheduleBatteryWatchdog() {
     if (this.watchdogTimer) this.homey.clearInterval(this.watchdogTimer);
     this.watchdogTimer = null;
+    this.nextWatchdogAt = null;
     if (!this.watchdogConfig.enabled) return;
+    const interval = this.watchdogConfig.checkHours * 3600000;
+    this.nextWatchdogAt = Date.now() + interval;
     this.watchdogTimer = this.homey.setInterval(() => {
-      this.runBatteryWatchdog('schedule').catch(error => this.error('Battery watchdog failed:', error));
-    }, this.watchdogConfig.checkHours * 3600000);
+      this.nextWatchdogAt = Date.now() + interval;
+      this.runScheduledDiagnostics().catch(error => this.error('Scheduled diagnostics failed:', error));
+    }, interval);
+  }
+
+  async runScheduledDiagnostics() {
+    if (this.scheduler?.busy || this.network?.busy || this.exportBusy) return;
+    try { await this.runBatteryWatchdog('schedule'); }
+    finally {
+      const last = Date.parse(this.latestBaseReport?.generatedAt);
+      if ((!Number.isFinite(last) || Date.now() - last >= DAY) && this.watchdogConfig.enabled && !this.scheduler?.busy) {
+        await this.runScan('schedule');
+      }
+      await this.deliverDiagnosisMessages();
+    }
   }
 
   scheduleVacationExpiry() {
@@ -175,7 +199,7 @@ class DrWauApp extends Homey.App {
     const zones = zoneMap(zonesRaw);
     const evaluation = await this.evaluateWatchdogSnapshot(devices, zonesRaw);
     const assessments = new Map(evaluation.assessments.map(item => [item.id, item]));
-    const batteryDevices = Object.values(devices || {}).filter(isBatteryDevice).map(device => ({ id: device.id, name: device.name || device.id, zone: device.zone || null,
+    const batteryDevices = Object.values(devices || {}).filter(device => isWatchedDevice(device, this.watchdogConfig)).map(device => ({ id: device.id, name: device.name || device.id, zone: device.zone || null,
       ignored: ignored.has(device.id) || isZoneExcluded(device.zone, zones, ignoredZones),
       assessment: assessments.get(device.id) || null }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -187,6 +211,10 @@ class DrWauApp extends Homey.App {
     try { users = (await this.notificationUsers()).map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)); }
     catch (_) { pushUsersError = true; }
     return { config: this.watchdogConfig, status: this.watchdogStatus, batteryDevices, zones: availableZones,
+      diagnostics: this.diagnosisOverview(evaluation.assessments, zones),
+      correlationDevices: Object.values(devices || {}).map(device => ({ id: device.id, name: device.name,
+        capabilities: Object.entries(device.capabilitiesObj || {}).filter(([, cap]) => cap?.getable !== false && ['boolean', 'number', 'string'].includes(typeof cap?.value))
+          .map(([id, cap]) => ({ id, type: typeof cap.value })) })),
       users, pushUsersError, pushAuthReady: Boolean(this.writeClient), insightsSummary: evaluation.insightsSummary };
   }
 
@@ -258,6 +286,7 @@ class DrWauApp extends Homey.App {
       this.learningState = { schema: 1, devices: { ...(this.learningState.devices || {}) } };
       delete this.learningState.devices[id];
       await this.homey.settings.set(LEARNING_SETTING, this.learningState);
+      await this.homey.settings.set(OBSERVATIONS_SETTING, evaluation.observations);
     }
     await this.homey.settings.set(WATCHDOG_CONFIG_SETTING, this.watchdogConfig);
     return this.getWatchdogOverview();
@@ -293,6 +322,54 @@ class DrWauApp extends Homey.App {
     return { ok: true };
   }
 
+  async deliverDiagnosisMessages(now = Date.now()) {
+    const config = this.watchdogConfig;
+    const routes = notificationRoutes(config);
+    if (!config.enabled || !routes.length || config.digest === 'off' && !config.notifyNewFlowProblems) return;
+    const state = this.homey.settings.get(DIAGNOSIS_DELIVERY) || {};
+    const history = this.homey.settings.get(CASE_HISTORY_HEALTH) || {};
+    const deviceHistory = this.homey.settings.get(CASE_HISTORY_DEVICES) || {};
+    const language = this.homey.i18n?.getLanguage?.() === 'de' ? 'de' : 'en';
+    const context = {};
+    const stillActive = Object.values(history.health || {}).filter(row => !['resolved', 'unverified'].includes(row.phase));
+    const activeKeys = new Set(stillActive.map(row => row.id));
+    state.pending = (state.pending || []).filter(row => now - row.at <= 3 * DAY && activeKeys.has(row.id));
+    state.digest ||= {};
+    for (const route of routes) {
+      if (config.notifyNewFlowProblems) {
+        const due = state.pending.filter(row => row.routes.includes(route));
+        for (let offset = 0; offset < due.length; offset += 3) {
+          const batch = due.slice(offset, offset + 3);
+          const text = batch.map(row => `${row.target} · ${row.title?.[language] || ''}`).join(' · ').slice(0, 500);
+          try {
+            if (await this.deliverWatchdogRoute(route, `Dr. Wau · ${language === 'de' ? 'Neue kritische Flow-Befunde' : 'New critical Flow findings'} · ${text}`, context) !== false) {
+              for (const row of batch) row.routes = row.routes.filter(item => item !== route);
+            }
+          } catch (_) { this.error('Diagnostic warning delivery failed'); }
+          await this.homey.settings.set(DIAGNOSIS_DELIVERY, state);
+        }
+      }
+      const period = config.digest === 'weekly' ? 7 * DAY : DAY;
+      if (config.digest === 'off' || now - (state.digest[route] || 0) < period) continue;
+      const rows = new Map([...Object.values(deviceHistory), ...Object.values(history.health || {}), ...Object.values(history.context || {})]
+        .filter(row => row.priority !== 'info' && !this.findingAnnotations?.[row.id]?.ignored).map(row => [row.id, row]));
+      const open = [...rows.values()].filter(row => !['resolved', 'unverified'].includes(row.phase));
+      const critical = open.filter(row => row.priority === 'critical').length;
+      const newCount = open.filter(row => now - Date.parse(row.firstSeen) < period).length;
+      const recovered = [...rows.values()].filter(row => row.phase === 'resolved' && now - Date.parse(row.resolvedAt) < period).length;
+      const score = this.latestBaseReport?.score?.overall ?? '–';
+      const backup = this.backupDiagnosis(now);
+      const incomplete = !this.latestBaseReport?.changes?.complete || !this.watchdogStatus?.ok || this.watchdogStatus?.nativeTimestampMissing > 0;
+      const text = language === 'de'
+        ? `Dr. Wau · ${newCount} neu, ${critical} kritisch, ${open.length} offen, ${recovered} behoben · Flow-Score ${score} · Letzte Sicherung ${backup.lastSuccess?.slice(0, 10) || 'unbekannt'}${incomplete ? ' · Überwachung lückenhaft' : ''}`
+        : `Dr. Wau · ${newCount} new, ${critical} critical, ${open.length} open, ${recovered} resolved · Flow score ${score} · Last backup ${backup.lastSuccess?.slice(0, 10) || 'unknown'}${incomplete ? ' · Coverage incomplete' : ''}`;
+      try {
+        if (await this.deliverWatchdogRoute(route, text, context) !== false) state.digest[route] = now;
+      } catch (_) { this.error('Diagnostic digest delivery failed'); }
+      await this.homey.settings.set(DIAGNOSIS_DELIVERY, state);
+    }
+  }
+
   async runBatteryWatchdog(source = 'settings') {
     if (this.watchdogPromise) return this.watchdogPromise;
     this.watchdogPromise = this.performBatteryWatchdog(source).finally(() => { this.watchdogPromise = null; });
@@ -312,23 +389,35 @@ class DrWauApp extends Homey.App {
       await this.homey.settings.set(LEARNING_SETTING, this.learningState);
       const context = {};
       let deliveryFailures = 0;
+      let deliveredBatches = 0;
+      const deliveryByRoute = {};
       for (const route of notificationRoutes(evaluation.config)) {
+        const routeStatus = deliveryByRoute[route] = { delivered: 0, failed: 0, disabled: 0 };
         for (const kind of ['problem', 'recovery']) {
-          const pending = evaluation.pending.filter(item => item.kind === kind && item.routes.includes(route));
+          const rank = { critical: 3, high: 2, warning: 1 };
+          const pending = evaluation.pending.filter(item => item.kind === kind && item.routes.includes(route))
+            .sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0));
           for (let offset = 0; offset < pending.length; offset += 2) {
             const batch = pending.slice(offset, offset + 2);
             try {
               const delivered = await this.deliverWatchdogRoute(route, `${notificationPrefix(kind, batch.some(item => item.severity === 'critical') ? 'critical' : 'warning')}${batch.map(item => item.message).join('; ')}`, context);
-              if (delivered !== false) markDelivered(evaluation.state, batch.map(item => item.key), startedAt, [route]);
-            } catch (_) { deliveryFailures += 1; }
+              if (delivered !== false) {
+                markDelivered(evaluation.state, batch.map(item => item.key), startedAt, [route]);
+                deliveredBatches++;
+                routeStatus.delivered++;
+                routeStatus.lastDeliveredAt = new Date().toISOString();
+              } else routeStatus.disabled++;
+            } catch (_) { deliveryFailures++; routeStatus.failed++; }
             await this.homey.settings.set(WATCHDOG_STATE_SETTING, evaluation.state);
           }
         }
       }
       await this.homey.settings.set(WATCHDOG_STATE_SETTING, evaluation.state);
+      await this.recordDeviceCases(evaluation.assessments, zoneMap(zones), new Date(startedAt).toISOString());
       this.watchdogStatus = {
         ok: deliveryFailures === 0, source, checkedAt: new Date(startedAt).toISOString(),
-        checkedDevices: evaluation.checkedDevices, warnings: evaluation.activeProblems, deliveryFailures,
+        checkedDevices: evaluation.checkedDevices, warnings: evaluation.activeProblems, deliveryFailures, deliveredBatches,
+        suppressed: evaluation.suppressed, deliveryByRoute,
         pendingNotifications: evaluation.pending.length, recoveries: evaluation.pending.filter(item => item.kind === 'recovery').length,
         nativeTimestampMissing: evaluation.assessments.filter(item => !item.heartbeat.nativeTimestampAvailable).length,
         insightsSummary: evaluation.insightsSummary,
@@ -344,16 +433,17 @@ class DrWauApp extends Homey.App {
   }
 
   async evaluateWatchdogSnapshot(devices, zones, now = Date.now(), learn = false) {
-    const { evidence, summary } = await collectHeartbeatInsights(await this.ensureApi(), devices, this.watchdogConfig, now, zones, 24, learn ? this.learningState : null);
-    if (learn) {
-      const mappedZones = zoneMap(zones);
-      const eligible = Object.values(devices || {}).filter(device => isBatteryDevice(device)
-        && !(this.watchdogConfig.ignoredDeviceIds || []).includes(device.id)
-        && !isZoneExcluded(device.zone, mappedZones, new Set(this.watchdogConfig.ignoredZoneIds || [])));
-      this.learningState = updateLearningState(this.learningState, eligible, this.watchdogConfig, evidence, now, isVacationActive(this.watchdogConfig.vacation, now));
-    }
+    const { evidence, summary } = await collectHeartbeatInsights(await this.ensureApi(), devices, this.watchdogConfig, now, zones, 24, this.learningState);
+    const mappedZones = zoneMap(zones);
+    const excludedDevices = new Set(this.watchdogConfig.ignoredDeviceIds);
+    const excludedZones = new Set(this.watchdogConfig.ignoredZoneIds);
+    const eligible = Object.values(devices || {}).filter(device => isWatchedDevice(device, this.watchdogConfig)
+      && !excludedDevices.has(device.id) && !isZoneExcluded(device.zone, mappedZones, excludedZones));
+    const learning = updateLearningState(this.learningState, eligible, this.watchdogConfig, evidence, now, isVacationActive(this.watchdogConfig.vacation, now));
+    if (learn) this.learningState = learning;
     const previous = this.homey.settings.get(WATCHDOG_STATE_SETTING) || this.homey.settings.get(LEGACY_WATCHDOG_STATE_SETTING) || {};
-    return { ...evaluateBatteryDevices(devices, previous, this.watchdogConfig, now, zones, evidence, this.learningState), insightsSummary: summary };
+    const observations = this.homey.settings.get(OBSERVATIONS_SETTING) || {};
+    return { ...evaluateBatteryDevices(devices, previous, this.watchdogConfig, now, zones, evidence, learning, observations), insightsSummary: summary };
   }
 
   async previewBatteryWatchdog() {
@@ -363,7 +453,8 @@ class DrWauApp extends Homey.App {
     ]);
     const evaluation = await this.evaluateWatchdogSnapshot(devices, zones);
     return { version: this.homey.app.manifest.version, notificationMode: 'disabled', checkedAt: new Date().toISOString(),
-      checkedDevices: evaluation.checkedDevices, warnings: evaluation.activeProblems, assessments: evaluation.assessments, insightsSummary: evaluation.insightsSummary };
+      checkedDevices: evaluation.checkedDevices, warnings: evaluation.activeProblems, assessments: evaluation.assessments, insightsSummary: evaluation.insightsSummary,
+      diagnostics: this.diagnosisOverview(evaluation.assessments, zoneMap(zones)) };
   }
 
   async ensureApi() {
@@ -384,12 +475,50 @@ class DrWauApp extends Homey.App {
     })).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   }
 
+  backupDiagnosis(now = Date.now()) {
+    const schedule = this.scheduler?.state() || this.homey.settings.get?.('schedule');
+    const targets = [...(this.homey.settings.get?.('networkTargets') || []), ...(this.homey.settings.get?.('webdavTargets') || [])];
+    return backupHealth(schedule, now, schedule?.targetId ? targets.some(target => target.id === schedule.targetId) : false);
+  }
+
+  diagnosisOverview(assessments, zones, now = Date.now()) {
+    const at = new Date(now).toISOString();
+    const report = this.getReport();
+    const backup = this.backupDiagnosis(now);
+    const histories = { ...this.homey.settings.get?.(CASE_HISTORY_HEALTH), watchdog: this.homey.settings.get?.(CASE_HISTORY_DEVICES) || {} };
+    const items = [...fromReport(report), ...fromDevices(assessments, zones, report, at), ...casesFromBackup(backup, at), ...(report?.diagnostics || [])];
+    const problems = displayProblems(items, histories, this.findingAnnotations || {}, now);
+    return { problems, backup, inventory: report?.inventory || null, scanAt: report?.generatedAt || null,
+      flowCoverage: report ? Object.entries(report.coverage || {}).filter(([, value]) => value.ok === false).map(([key]) => key.split(':')[0]) : null,
+      resources: report?.resources || null, nextCheckAt: this.nextWatchdogAt ? new Date(this.nextWatchdogAt).toISOString() : null,
+      monitoredDevices: assessments.length, uncertainDevices: assessments.filter(row => row.heartbeat.activity?.status === 'unknown'
+        || ['unknown', 'unsupported'].includes(row.heartbeat.status)).length };
+  }
+
+  async recordDeviceCases(assessments, zones, at) {
+    const current = groupProblems(fromDevices(assessments, zones, this.getReport(), at));
+    const byId = new Map(assessments.map(device => [device.id, device]));
+    const confirms = old => {
+      const currentDevice = byId.get(old.targetId);
+      if (!currentDevice) return false;
+      const { heartbeat, battery, measurement } = currentDevice;
+      if (old.kind === 'unavailable_device') return heartbeat.available === true;
+      if (old.kind === 'activity') return heartbeat.activity?.status === 'normal' && Date.parse(heartbeat.activity.timestamp) > Date.parse(old.firstSeen);
+      if (old.kind === 'communication') return heartbeat.status === 'active' && Date.parse(heartbeat.timestamp) > Date.parse(old.firstSeen);
+      if (old.kind === 'battery') return battery.status === 'ok' && !battery.stale && Boolean(battery.timestamp);
+      return old.kind === 'measurement' && measurement.status === 'recent' && measurement.readings.every(row => row.flags.length === 0);
+    };
+    const history = updateHistory(this.homey.settings.get(CASE_HISTORY_DEVICES) || {}, current, at, confirms);
+    await this.homey.settings.set(CASE_HISTORY_DEVICES, history);
+  }
+
   async updateFindingAnnotation(input = {}) {
     const id = String(input.id || '');
     if (!id) throw new Error('Finding id is required');
     const existing = this.findingAnnotations[id];
     const finding = (this.latestBaseReport?.findings || []).find((item) => item.id === id);
-    if (!existing && !finding) throw new Error('Finding is unknown');
+    const isCase = input.case === true && /^[\w:|.-]{1,180}$/.test(id);
+    if (!existing && !finding && !isCase) throw new Error('Finding is unknown');
 
     if (input.reset === true) {
       delete this.findingAnnotations[id];
@@ -411,7 +540,7 @@ class DrWauApp extends Homey.App {
           severity: finding.severity,
           title: finding.title,
           subject: finding.subject || '',
-        } : existing.snapshot,
+        } : existing?.snapshot || { code: 'diagnosis_case', group: 'maintenance', severity: 'info', title: { en: 'Diagnosis case', de: 'Diagnosefall' }, subject: '' },
       };
     }
 
@@ -441,13 +570,19 @@ class DrWauApp extends Homey.App {
 
   async runScan(source = 'settings') {
     if (this.scanPromise) return this.scanPromise;
-    this.scanPromise = this.performScan(source).finally(() => {
+    this.scanPromise = Promise.resolve(this.scanPreviewPromise).catch(() => {}).then(() => this.performScan(source)).finally(() => {
       this.scanPromise = null;
     });
     return this.scanPromise;
   }
 
-  async performScan(source) {
+  async previewScan() {
+    if (this.scanPromise) return this.scanPromise;
+    if (!this.scanPreviewPromise) this.scanPreviewPromise = this.performScan('preview', false).finally(() => { this.scanPreviewPromise = null; });
+    return this.scanPreviewPromise;
+  }
+
+  async performScan(source, save = true) {
     const api = await this.ensureApi();
     const coverage = {};
 
@@ -465,7 +600,7 @@ class DrWauApp extends Homey.App {
         coverage[key] = {
           ok: false,
           durationMs: Date.now() - startedAt,
-          error: String(error?.message || error).slice(0, 240),
+          error: Number.isInteger(error?.statusCode) ? `HTTP ${error.statusCode}` : 'Read failed',
         };
         return fallback;
       }
@@ -490,16 +625,27 @@ class DrWauApp extends Homey.App {
           const flow = incomplete[cursor++];
           try {
             const detail = await api.flow.getAdvancedFlow({ id: flow.id, $cache: false });
-            if (detail?.id) advancedFlows[detail.id] = detail;
+            if (!detail?.id || !detail.cards) throw Error('Advanced Flow graph missing');
+            advancedFlows[detail.id] = detail;
           } catch (error) {
             coverage[`advancedFlow:${flow.id}`] = {
               ok: false,
-              error: String(error?.message || error).slice(0, 240),
+              error: Number.isInteger(error?.statusCode) ? `HTTP ${error.statusCode}` : 'Graph read failed',
             };
           }
         }
       }
       await Promise.all(Array.from({ length: Math.min(3, incomplete.length) }, worker));
+    }
+
+    const cardCatalog = {};
+    const methods = { trigger: 'getFlowCardTriggers', condition: 'getFlowCardConditions', action: 'getFlowCardActions' };
+    for (const [type, method] of Object.entries(methods)) {
+      if (typeof api.flow[method] !== 'function') continue;
+      const entries = await read(`cards:${type}`, () => api.flow[method]({ $cache: false, $timeout: 8000 }));
+      const ids = new Set(Object.values(entries).map(card => card?.id).filter(id => typeof id === 'string' && id.startsWith('homey:')));
+      if (ids.size) cardCatalog[type] = ids;
+      else if (coverage[`cards:${type}`].ok) coverage[`cards:${type}`].ok = false;
     }
 
     const report = analyzeSnapshot({
@@ -510,12 +656,57 @@ class DrWauApp extends Homey.App {
       variables,
       apps,
       zones,
+      cardCatalog,
       ignoredZoneIds: this.watchdogConfig.ignoredZoneIds,
       coverage,
       source,
       generatedAt: new Date().toISOString(),
     });
 
+    const zonesById = zoneMap(zones);
+    const ignored = new Set(this.watchdogConfig.ignoredDeviceIds);
+    const ignoredZones = new Set(this.watchdogConfig.ignoredZoneIds);
+    const context = diagnoseContext(devices, apps, zonesById, this.watchdogConfig.correlationRules || [], Date.parse(report.generatedAt),
+      device => ignored.has(device.id) || isZoneExcluded(device.zone, zonesById, ignoredZones));
+    const appCrashes = Object.fromEntries(Object.values(apps).filter(app => app?.id && Number.isInteger(app.crashedCount ?? app.crashCount))
+      .map(app => [app.id, { count: app.crashedCount ?? app.crashCount, version: app.version || null }]));
+    for (const [id, current] of Object.entries(appCrashes)) {
+      const previous = this.latestBaseReport?.appCrashes?.[id];
+      if (!previous || current.version !== previous.version || current.count <= previous.count) continue;
+      context.findings.push({ id: `crashes:${id}`, kind: 'app_crashes', source: 'context', priority: 'high', targetId: id,
+        target: apps[id]?.name || id, checkedAt: report.generatedAt, confidence: 'reported', evidence: `${previous.count} → ${current.count}`,
+        title: { en: 'Homey app crash count increased', de: 'Homey-App-Absturzzähler ist gestiegen' },
+        recommendation: { en: 'Check the app crash diagnostics and when the app stopped.', de: 'Absturzdiagnose und Zeitpunkt des Ausfalls prüfen.' } });
+    }
+    report.appCrashes = coverage.apps.ok ? appCrashes : this.latestBaseReport?.appCrashes || {};
+    report.diagnostics = context.findings;
+    report.resources = await readResources(api, this.memoryWarnings || 0, this.latestBaseReport?.resources);
+
+    if (!save) return report;
+    const priorHistory = this.homey.settings.get?.(CASE_HISTORY_HEALTH) || {};
+    const complete = Object.values(coverage).every(value => value.ok);
+    const at = report.generatedAt;
+    const backup = this.backupDiagnosis();
+    const history = {
+      health: updateHistory(priorHistory.health, groupProblems(fromReport(report)), at, () => complete),
+      backup: updateHistory(priorHistory.backup, casesFromBackup(backup, at), at, () => backup.status === 'ok'),
+      context: updateHistory(priorHistory.context, groupProblems(context.findings), at, old => context.observed[old.id] === false),
+    };
+    report.changes = { complete, new: Object.values(history.health).filter(row => row.phase === 'new' && row.lastSeen === at).length,
+      newCritical: Object.values(history.health).filter(row => ['new', 'worsened'].includes(row.phase) && row.priority === 'critical' && row.lastSeen === at).length };
+    if (complete) {
+      await this.homey.settings.set(CASE_HISTORY_HEALTH, history);
+      if (priorHistory.health && this.watchdogConfig.enabled && this.watchdogConfig.notifyNewFlowProblems) {
+        const delivery = this.homey.settings.get(DIAGNOSIS_DELIVERY) || {};
+        const routes = notificationRoutes(this.watchdogConfig);
+        const changed = groupProblems(fromReport(report)).filter(problem => (problem.flow || problem.affected.length) && !problem.ignored
+          && ['new', 'worsened'].includes(history.health[problem.id]?.phase) && problem.priority === 'critical');
+        const updated = new Set(changed.map(problem => problem.id));
+        delivery.pending = [...(delivery.pending || []).filter(row => !updated.has(row.id)), ...changed.filter(() => routes.length)
+          .map(({ id, target, title }) => ({ id, target, title, routes, at: Date.parse(at) }))].slice(-100);
+        await this.homey.settings.set(DIAGNOSIS_DELIVERY, delivery);
+      }
+    }
     await this.recordAnnotationSightings(report);
     this.latestBaseReport = report;
     const managedReport = this.getReport();

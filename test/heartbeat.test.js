@@ -133,7 +133,9 @@ test('62-day old measurements are shown as review even with a fresh native heart
 test('measurement freshness never invents timestamps and excludes event-only remotes', () => {
   assert.equal(evaluateMeasurementFreshness(sensor('missing', { capabilitiesObj: { measure_humidity: cap(50, null), measure_battery: cap(70, 0.2) } }), NOW).status, 'unknown');
   assert.equal(evaluateMeasurementFreshness(sensor('remote', { class: 'remote', capabilitiesObj: { measure_humidity: cap(50, 1500) } }), NOW).status, 'not_applicable');
-  assert.equal(evaluateMeasurementFreshness(sensor('recent', { capabilitiesObj: { measure_humidity: cap(50, 1500), measure_temperature: cap(20, 2) } }), NOW).status, 'recent');
+  const mixed = evaluateMeasurementFreshness(sensor('mixed', { capabilitiesObj: { measure_humidity: cap(50, 1500), measure_temperature: cap(20, 2) } }), NOW);
+  assert.equal(mixed.status, 'review');
+  assert.deepEqual(mixed.readings.map(row => [row.capability, row.flags]), [['measure_humidity', ['stale']], ['measure_temperature', []]]);
   assert.equal(evaluateMeasurementFreshness(sensor('future', { capabilitiesObj: { measure_humidity: cap(50, -1) } }), NOW).status, 'unknown');
 });
 
