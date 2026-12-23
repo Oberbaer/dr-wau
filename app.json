@@ -1,7 +1,7 @@
 {
   "_comment": "This file is generated. Please edit .homeycompose/app.json instead.",
   "id": "com.oberbaer.drwau",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "compatibility": ">=12.4.0",
   "sdk": 3,
   "platforms": [
@@ -50,6 +50,12 @@
     "runScan": {
       "method": "post",
       "path": "/scan",
+      "public": false,
+      "role": "owner"
+    },
+    "previewScan": {
+      "method": "GET",
+      "path": "/scan/preview",
       "public": false,
       "role": "owner"
     },

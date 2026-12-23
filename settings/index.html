@@ -133,6 +133,20 @@
 
   <section class="tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" data-panel="overview">
     <div class="hero"><h2 id="overview-headline">🐾 Dr. Waus Revier</h2><p id="overview-summary">Dr. Wau prüft Geräte, Automationen und Backups.</p></div>
+    <div id="diagnostics-overview" hidden>
+      <p class="notice" id="diagnostics-monitor" role="status"></p>
+      <div class="section-heading"><h2 data-i18n="diagnosisTitle">Problem center</h2><span class="pill" id="diagnostics-count"></span></div>
+      <div class="actions">
+        <label><span data-i18n="diagnosisFilter">Status</span> <select id="diagnostics-filter">
+          <option value="open" data-i18n="diagnosisOpen">Open</option><option value="new" data-i18n="diagnosisNew">New or worsened</option>
+          <option value="all" data-i18n="diagnosisAll">All states</option>
+        </select></label>
+        <button type="button" class="secondary hy-nostyle" id="diagnostics-refresh" data-i18n="diagnosisRefresh">Refresh diagnosis</button>
+      </div>
+      <div id="diagnostics-problems"></div>
+      <button type="button" class="secondary hy-nostyle" id="diagnostics-more" data-i18n="diagnosisMore" hidden>Show more</button>
+      <details><summary data-i18n="diagnosisCoverage">Coverage and system health</summary><div id="diagnostics-coverage"></div></details>
+    </div>
     <div class="notice" id="watchdog-onboarding" hidden><strong>🐶 Neu im Revier</strong><p>Ich lerne, wie oft sich deine Geräte normalerweise melden. Unsichere Profile kannst du jederzeit korrigieren.</p><button class="hy-nostyle" type="button" id="onboarding-ok">Alles klar</button> <button type="button" class="secondary hy-nostyle" id="onboarding-review">Unsichere Profile ansehen</button></div>
     <div class="panel-heading">
       <h2 data-i18n="overviewTitle">System overview</h2>
@@ -158,7 +172,7 @@
         <h2>🏖 Urlaubsmodus</h2><span class="muted">Gerätebezogene Regeln bleiben aktiv.</span><span class="module-state" id="overview-vacation-state">Aus</span>
       </button>
     </div>
-    <div class="notice"><h2>Heute wichtig</h2><div id="overview-important">Keine aktuellen Gerätebefunde.</div></div>
+    <div class="notice" id="overview-fallback"><h2 data-i18n="diagnosisTitle">Problem center</h2><div id="overview-important" data-i18n="overviewLoading">Loading status...</div></div>
   </section>
 
   <section class="tab-panel" id="panel-backup" role="tabpanel" aria-labelledby="tab-backup" data-panel="backup" hidden>
@@ -187,6 +201,8 @@
     </div>
     <div class="actions">
       <label class="check"><input id="watchdog-flow-trigger" type="checkbox"><span data-i18n="flowTrigger">Trigger my Homey notification Flow</span></label>
+      <label class="check"><input id="diagnostics-flow-alerts" type="checkbox"><span data-i18n="diagnosisFlowAlerts">Notify me about new critical Flow findings</span></label>
+      <label><span data-i18n="diagnosisDigest">Digest</span> <select id="diagnostics-digest"><option value="off" data-i18n="diagnosisOff">Off</option><option value="daily" data-i18n="diagnosisDaily">Daily</option><option value="weekly" data-i18n="diagnosisWeekly">Weekly</option></select></label>
     </div>
     <p class="muted" data-i18n="channelHelp">Timeline saves a warning in Homey. The Flow option only starts your own Flow; it does not send a push by itself. Both are independent of the direct recipients below.</p>
     <div><span id="watchdog-users-label" data-i18n="pushUsers">Direct push recipients</span><div id="watchdog-users" class="checkbox-list" role="group" aria-labelledby="watchdog-users-label"></div></div>
@@ -203,6 +219,17 @@
       <button class="secondary hy-nostyle" id="watchdog-test" data-i18n="testNotification">Send test notification</button>
     </div>
     <p id="watchdog-diagnostic-summary" role="status"></p>
+    <details id="diagnostics-rules">
+      <summary data-i18n="diagnosisRules">State expectations</summary>
+      <p data-i18n="diagnosisRulesHelp">A diagnostic finding is raised when a configured condition matches and the expected state is missing after the grace period.</p>
+      <div id="diagnostics-rule-list"></div>
+      <form id="diagnostics-rule-form">
+        <label><span data-i18n="diagnosisRuleName">Name</span> <input id="diagnostics-rule-name" required maxlength="100"></label>
+        <div class="detail-grid" id="diagnostics-rule-signals"></div>
+        <label><span data-i18n="diagnosisRuleGrace">Grace period in minutes</span> <input id="diagnostics-rule-grace" type="number" min="1" max="1440" value="15" required></label>
+        <button class="hy-nostyle" type="submit" data-i18n="diagnosisRuleAdd">Add expectation</button>
+      </form>
+    </details>
     <details id="watchdog-monitoring">
       <summary data-i18n="monitoringTitle">Device profiles and heartbeat evidence</summary>
       <p class="muted" data-i18n="monitoringHelp">Missing timestamps are not offline evidence. Event-only devices do not warn for lack of use. Numeric Insights buckets are not fresh reports. Profiles and individual time limits are saved with the watchdog settings.</p>
@@ -323,6 +350,18 @@
     profile_auto: ['Automatic', 'Automatisch'], profile_contact: ['Contact / event sensor', 'Kontakt / Ereignissensor'], profile_motion: ['Motion sensor', 'Bewegungsmelder'], profile_safety: ['Smoke / water sensor', 'Rauch-/Wassermelder'], profile_button: ['Button / remote', 'Taster / Fernbedienung'], profile_sensor: ['Measurement sensor', 'Messwertsensor'], profile_vacuum: ['Vacuum cleaner', 'Staubsauger'], profile_generic: ['Generic device', 'Allgemeines Gerät'], profile_unmonitorable: ['No timestamp monitoring', 'Nicht per Timestamp überwachen'],
     diagnosticExcluded: ['Excluded by device or zone', 'Durch Gerät oder Zone ausgeschlossen'], diagnosticPending: ['No assessment loaded', 'Keine Bewertung geladen'], diagnosticPreview: ['Current read-only preview', 'Aktuelle Vorschau (nur lesend)'], diagnosticProblems: ['devices with actionable findings', 'Geräte mit handlungsrelevanten Befunden'],
   };
+  Object.assign(translations, {
+    diagnosisTitle: ['Problem center', 'Problemzentrale'], diagnosisFilter: ['Status', 'Status'], diagnosisOpen: ['Open', 'Offen'],
+    diagnosisNew: ['New or worsened', 'Neu oder verschlechtert'], diagnosisAll: ['All states', 'Alle Zustände'],
+    diagnosisRefresh: ['Refresh diagnosis', 'Diagnose aktualisieren'], diagnosisMore: ['Show more', 'Mehr anzeigen'],
+    diagnosisCoverage: ['Coverage and system health', 'Prüfumfang und Systemgesundheit'],
+    diagnosisFlowAlerts: ['Notify me about new critical Flow findings', 'Neue kritische Flow-Befunde melden'],
+    diagnosisDigest: ['Digest', 'Zusammenfassung'], diagnosisOff: ['Off', 'Aus'], diagnosisDaily: ['Daily', 'Täglich'], diagnosisWeekly: ['Weekly', 'Wöchentlich'],
+    diagnosisRules: ['State expectations', 'Zustandserwartungen'],
+    diagnosisRulesHelp: ['A finding appears when the condition matches and the expectation remains unmet after the grace period.', 'Ein Befund erscheint, wenn die Bedingung erfüllt ist und der erwartete Zustand nach der Wartezeit weiterhin fehlt.'],
+    diagnosisRuleName: ['Name', 'Name'], diagnosisRuleGrace: ['Grace period in minutes', 'Wartezeit in Minuten'], diagnosisRuleAdd: ['Add expectation', 'Erwartung hinzufügen'],
+    diagnosisEmpty: ['No cases match this view.', 'Keine Fälle in dieser Ansicht.'],
+  });
   const t = (key) => translations[key]?.[de ? 1 : 0] || key;
   document.querySelectorAll('[data-i18n]').forEach((element) => { element.textContent = t(element.dataset.i18n); });
 
@@ -657,10 +696,10 @@
     let learned = 0, learning = 0, unconfirmed = 0, attention = 0, critical = 0;
     for (const device of devices) {
       const assessment = device.assessment;
-      const problem = Boolean(assessment?.heartbeat.problem || assessment?.battery.problem);
+      const problem = Boolean(assessment?.heartbeat.problem || assessment?.heartbeat.activity?.problem || assessment?.battery.problem || assessment?.measurement?.status === 'review');
       const profileStatus = assessment?.profile?.profileStatus;
       if (problem) attention++;
-      if (assessment?.battery.status === 'critical' || assessment?.heartbeat.problem?.type === 'availability') critical++;
+      if (assessment?.battery.status === 'critical' || assessment?.heartbeat.problem?.type === 'availability' || assessment?.heartbeat.activity?.severity === 'critical') critical++;
       if (profileStatus?.startsWith('learned')) learned++;
       if (profileStatus === 'learning') learning++;
       if (assessment?.profile?.confirmation === 'unconfirmed' && !device.ignored) unconfirmed++;
@@ -702,6 +741,11 @@
     byId('detail-simple').textContent += ` ${assessment?.profile?.activityDescription || ''} ${recommendationText}`;
     const measurementHint = measurementReviewText(assessment?.measurement);
     if (measurementHint) byId('detail-simple').textContent += ' ' + measurementHint;
+    const contact = assessment?.heartbeat.activity;
+    if (contact?.timestamp) byId('detail-simple').textContent += ` ${diagnosisText('Last contact change', 'Letzte Kontaktänderung')} ${dateText(contact.timestamp)}.`;
+    if (contact?.status === 'unusual') byId('detail-simple').textContent += ' ' + (de ? contact.message : `Unusual contact inactivity for ${Math.floor(contact.ageHours / 24)} days. Check the sensor and its battery.`);
+    const batteries = assessment?.battery;
+    if (Number.isFinite(batteries?.remainingDays)) byId('detail-simple').textContent += ` ${diagnosisText('Estimated days to critical battery level', 'Geschätzte Tage bis zum kritischen Batteriestand')} ${batteries.remainingDays}.`;
     const reason = ({ irregular_intervals: `Unregelmäßige Intervalle: P90/P10 = ${learning?.regularityRatio?.toFixed(1) || '–'} (höchstens 12 für ein gelerntes Profil).`,
       too_few_intervals: `Zu wenige Intervalle: ${learning?.sampleCount || 0}; mindestens 4 für die Lernphase, 10 für ein gelerntes Profil.`,
       too_short_observation: 'Weniger als 1 Tag verwertbare Beobachtung; mindestens 3 Tage für ein gelerntes Profil.',
@@ -724,6 +768,10 @@
     const activityText = activity ? `\nKontakt-Rohereignisse: ${activity.rawEventCount}\nAktivitätsblöcke (${activity.blockMinutes} Minuten): ${activity.blockCount}\nBeobachtungstage (UTC, einschließlich stiller Tage): ${activity.observedDays}\nTage mit Aktivität: ${activity.activeDays}\nAktive Tage: ${activity.activeDayPercent.toFixed(1)} %\nPausen zwischen Blöcken: ${activity.pauseCount}\nNormale Pausen verwendet: ${activity.usedPauseCount}\nPausenausreißer ausgeschlossen: ${activity.excludedPauseCount}\nMedian Ruhephase: ${activity.medianPauseHours?.toFixed(1) ?? '–'} h · P90: ${activity.p90PauseHours?.toFixed(1) ?? '–'} h · P95: ${activity.p95PauseHours?.toFixed(1) ?? '–'} h\nLängste normale Aktivitätspause: ${activity.maxNormalPauseHours?.toFixed(1) ?? '–'} h` : '';
     byId('detail-expert').textContent = `Lernmodell: ${modelLabel}\n${byId('detail-expert').textContent}${activityText}\nAutomatische Empfehlung: ${recommendation}${assessment?.profile?.mode === 'manual' ? `\nDeine Einstellung: ${assessment.profile.warningAfterHours} h` : ''}`;
     if (assessment?.measurement?.timestamp) byId('detail-expert').textContent += '\n' + (de ? 'Letzte Messwertaktualisierung' : 'Latest measurement update') + ': ' + assessment.measurement.timestamp + ' (' + assessment.measurement.capability + ')';
+    for (const reading of assessment?.measurement?.readings || []) {
+      const reasons = { stale: ['old', 'alt'], range: ['outside valid range', 'außerhalb des gültigen Bereichs'], jump: ['sudden change', 'auffälliger Sprung'], missing: ['incomplete', 'unvollständig'] };
+      byId('detail-expert').textContent += `\n${reading.capability} · ${reading.value ?? '–'} · ${dateText(reading.timestamp)}${reading.flags.length ? ' · ' + reading.flags.map(flag => diagnosisText(...reasons[flag])).join(', ') : ''}`;
+    }
     byId('detail-close').focus();
   }
   async function saveDeviceProfile(changes) {
@@ -739,6 +787,152 @@
     for (const zone of overview.zones || []) select.append(option(zone.id, zone.name, selected));
     if (![...select.options].some(item => item.value === selected)) select.value = 'all';
   }
+  let diagnosticsLimit = 12;
+  const diagnosisText = (en, german) => de ? german : en;
+  const dateText = value => value ? new Date(value).toLocaleString() : '–';
+  function diagnosisOption(text, value) { const option = document.createElement('option'); option.textContent = text; option.value = value; return option; }
+  const casePhases = {
+    new: ['New', 'Neu'], existing: ['Existing', 'Bestehend'], worsened: ['Worsened', 'Verschlechtert'],
+    acknowledged: ['Acknowledged', 'Bestätigt'], expected: ['Watching', 'Beobachten'], ignored: ['Ignored', 'Ignoriert'],
+    resolved: ['Resolved', 'Behoben'], unverified: ['Uncertain', 'Nicht sicher bewertbar'], open: ['Open', 'Offen'],
+  };
+
+  function renderDiagnosis(overview) {
+    const data = overview?.diagnostics;
+    if (!data) return;
+    const config = overview.config;
+    const status = overview.status;
+    const names = new Map((overview.users || []).map(user => [user.id, user.name]));
+    const routes = [config.timeline && t('timeline'), config.flowTrigger && 'Flow', ...(config.pushUserIds || [])
+      .map(id => names.get(id) || diagnosisText('Unavailable push recipient', 'Push-Empfänger nicht verfügbar'))].filter(Boolean);
+    const notices = [];
+    if (!config.enabled) notices.push(diagnosisText('Automatic monitoring is off.', 'Automatische Überwachung ist aus.'));
+    if (!routes.length) notices.push(diagnosisText('All warning channels are off.', 'Alle Warnkanäle sind aus.'));
+    if (routes.length) notices.push(`${diagnosisText('Channels', 'Kanäle')} · ${routes.join(', ')}`);
+    notices.push(`${diagnosisText('Last check', 'Letzte Prüfung')} · ${dateText(status?.checkedAt)}`,
+      `${diagnosisText('Next check', 'Nächste Prüfung')} · ${dateText(data.nextCheckAt)}`);
+    if (status) notices.push(diagnosisText(`${status.deliveredBatches ?? '–'} delivered batches, ${status.deliveryFailures ?? '–'} failed`,
+      `${status.deliveredBatches ?? '–'} Sammelmeldungen zugestellt, ${status.deliveryFailures ?? '–'} fehlgeschlagen`));
+    if (status?.suppressed) notices.push(diagnosisText(`${status.suppressed.repeated} suppressed by repeat interval, ${status.suppressed.reviewOnly} review only, ${status.suppressed.noChannel} without channel, ${status.suppressed.excluded} excluded devices`,
+      `${status.suppressed.repeated} durch Wiederholsperre unterdrückt, ${status.suppressed.reviewOnly} Prüfhinweise, ${status.suppressed.noChannel} ohne Kanal, ${status.suppressed.excluded} Geräte ausgeschlossen`));
+    for (const [route, result] of Object.entries(status?.deliveryByRoute || {})) {
+      if (!result.delivered && !result.failed && !result.disabled) continue;
+      const recipient = route.startsWith('push:') ? names.get(route.slice(5)) || diagnosisText('Push recipient', 'Push-Empfänger') : route === 'timeline' ? t('timeline') : 'Flow';
+      notices.push(`${recipient} · ${diagnosisText(`${result.delivered} delivered, ${result.failed} failed`, `${result.delivered} zugestellt, ${result.failed} fehlgeschlagen`)}`);
+    }
+    byId('diagnostics-monitor').textContent = notices.join(' · ');
+    byId('diagnostics-overview').hidden = false;
+    byId('overview-fallback').hidden = true;
+    const open = data.problems.filter(row => row.priority !== 'info' && !['ignored', 'resolved', 'unverified'].includes(row.phase));
+    const recent = open.filter(row => ['new', 'worsened'].includes(row.phase));
+    const critical = open.filter(row => row.priority === 'critical');
+    const flows = new Set(open.flatMap(row => (row.affected || []).map(flow => flow.id)));
+    const devices = new Set(open.filter(row => row.source === 'watchdog' || ['unavailable_device', 'missing_device'].includes(row.kind)).map(row => row.targetId).filter(Boolean));
+    byId('diagnostics-count').textContent = diagnosisText(`${critical.length} critical · ${recent.length} new or worsened · ${devices.size} devices · ${flows.size} Flows`,
+      `${critical.length} kritisch · ${recent.length} neu oder verschlechtert · ${devices.size} Geräte · ${flows.size} Flows`);
+    const backupStatus = { disabled: ['Off', 'Aus'], ok: ['Successful', 'Erfolgreich'], error: ['Failed', 'Fehlgeschlagen'],
+      missed: ['Missed', 'Ausgeblieben'], missing_target: ['Target missing', 'Ziel fehlt'], running: ['Running', 'Läuft'], unverified: ['Unverified', 'Nicht geprüft'] };
+    const backup = data.backup;
+    const backupLabel = diagnosisText(...(backupStatus[backup.status] || backupStatus.unverified));
+    byId('overview-backup-state').textContent = `${backupLabel} · ${backup.time || '–'} · ${diagnosisText('Last successful backup', 'Letzte erfolgreiche Sicherung')} ${dateText(backup.lastSuccess)}`;
+    const show = byId('diagnostics-filter').value;
+    const chosen = show === 'new' ? recent : show === 'all' ? data.problems : open;
+    const list = byId('diagnostics-problems'); list.replaceChildren();
+    if (!chosen.length) list.textContent = t('diagnosisEmpty');
+    byId('diagnostics-more').hidden = chosen.length <= diagnosticsLimit;
+    for (const row of chosen.slice(0, diagnosticsLimit)) {
+      const state = diagnosisText(...(casePhases[row.phase] || casePhases.open));
+      const title = [localized(row.title), row.target, row.room, t(row.priority), state, row.affected?.length ? `${row.affected.length} Flows` : ''].filter(Boolean).join(' · ');
+      list.append(disclosure(title, container => {
+        const paragraph = value => { if (!value) return; const p = document.createElement('p'); p.textContent = value; container.append(p); };
+        paragraph(`${diagnosisText('First seen', 'Zuerst erkannt')} · ${dateText(row.firstSeen)} · ${diagnosisText('Last seen', 'Zuletzt bestätigt')} · ${dateText(row.lastSeen)} · ${Math.floor(row.durationHours || 0)} h · ${row.repeats || 0} ${diagnosisText('checks', 'Prüfungen')}`);
+        paragraph(localized(row.recommendation));
+        if (row.possibleCauses) paragraph(`${diagnosisText('Possible causes', 'Mögliche Ursachen')} · ${localized(row.possibleCauses)}`);
+        for (const detail of row.details || []) paragraph([localized(detail.detail), localized(detail.evidence)].filter(Boolean).join(' · '));
+        if (row.affected?.length) paragraph(row.affected.map(flow => flow.name).join(' · '));
+        const actions = document.createElement('select');
+        actions.setAttribute('aria-label', diagnosisText('Case status', 'Fallstatus'));
+        for (const key of ['open', 'acknowledged', 'expected', 'ignored', 'resolved']) actions.append(diagnosisOption(diagnosisText(...casePhases[key]), key));
+        actions.value = ['acknowledged', 'expected', 'ignored', 'resolved'].includes(row.phase) ? row.phase : 'open';
+        const save = document.createElement('button'); save.type = 'button'; save.className = 'secondary hy-nostyle'; save.textContent = diagnosisText('Save status', 'Status speichern');
+        save.addEventListener('click', () => api('POST', '/finding', { id: row.id, case: true, status: actions.value, ignored: actions.value === 'ignored',
+          priority: row.annotation?.priority, note: row.annotation?.note }).then(loadWatchdog).catch(error => { byId('status').textContent = String(error); }));
+        container.append(actions, save);
+      }));
+    }
+    const resources = data.resources || {};
+    const mb = bytes => Number.isFinite(bytes) ? `${Math.round(bytes / 1048576)} MiB` : '–';
+    const coverage = [diagnosisText(`${data.monitoredDevices} devices checked, ${data.uncertainDevices} uncertain`, `${data.monitoredDevices} Geräte geprüft, ${data.uncertainDevices} nicht sicher bewertbar`),
+      `${(data.inventory?.normalFlows || 0) + (data.inventory?.advancedFlows || 0)} Flows · ${dateText(data.scanAt)}`,
+      ...(data.flowCoverage?.length ? [diagnosisText('Incomplete sources', 'Unvollständige Quellen') + ' · ' + [...new Set(data.flowCoverage)].join(', ')] : []),
+      diagnosisText('Homey memory and storage available', 'Freier Homey-Arbeitsspeicher und Speicherplatz') + ` · ${mb(resources.homeyMemoryFreeBytes)} · ${mb(resources.homeyStorageFreeBytes)}`,
+      `Dr. Wau · RAM ${mb(resources.appRssBytes)} · CPU ${resources.appCpuPercent ?? '–'} % · ${diagnosisText('memory warnings', 'Speicherwarnungen')} ${resources.memoryWarnings ?? '–'}`];
+    byId('diagnostics-coverage').replaceChildren(...coverage.map(value => { const p = document.createElement('p'); p.textContent = value; return p; }));
+  }
+
+  function setupCorrelationRules() {
+    const names = [['When', 'Wenn'], ['Expected', 'Erwartet']];
+    const controls = names.map(name => {
+      const box = document.createElement('fieldset'); const legend = document.createElement('legend'); legend.textContent = diagnosisText(...name); box.append(legend);
+      const device = document.createElement('select'); const capability = document.createElement('select');
+      const operator = document.createElement('select'); const value = document.createElement('input');
+      for (const [select, title] of [[device, diagnosisText('Device', 'Gerät')], [capability, diagnosisText('Capability', 'Eigenschaft')], [operator, diagnosisText('Comparison', 'Vergleich')], [value, diagnosisText('Value', 'Wert')]]) { select.setAttribute('aria-label', title); select.required = true; box.append(select); }
+      for (const [key, title] of [['eq', '='], ['ne', '≠'], ['gt', '>'], ['lt', '<']]) operator.append(diagnosisOption(title, key));
+      function populate() {
+        const selected = (watchdogOverview?.correlationDevices || []).find(item => item.id === device.value);
+        capability.replaceChildren(...(selected?.capabilities || []).map(item => diagnosisOption(item.id, item.id)));
+      }
+      device.addEventListener('change', populate);
+      byId('diagnostics-rule-signals').append(box);
+      return { device, capability, operator, value, populate };
+    });
+    byId('diagnostics-rules').addEventListener('toggle', () => {
+      if (!byId('diagnostics-rules').open) return;
+      for (const control of controls) {
+        const selected = control.device.value;
+        control.device.replaceChildren(...(watchdogOverview?.correlationDevices || []).filter(device => device.capabilities.length)
+          .sort((a, b) => a.name.localeCompare(b.name)).map(item => diagnosisOption(item.name, item.id)));
+        if (selected) control.device.value = selected;
+        control.populate();
+      }
+    });
+    byId('diagnostics-rule-form').addEventListener('submit', event => {
+      event.preventDefault();
+      try {
+        const [when, expect] = controls.map(control => {
+          const device = watchdogOverview.correlationDevices.find(item => item.id === control.device.value);
+          const capability = device?.capabilities.find(item => item.id === control.capability.value);
+          const raw = control.value.value.trim();
+          let value = capability?.type === 'number' ? Number(raw.replace(',', '.')) : raw;
+          if (capability?.type === 'boolean') value = /^(true|wahr|1)$/i.test(raw) ? true : /^(false|falsch|0)$/i.test(raw) ? false : null;
+          if (!capability || !raw || value === null || typeof value === 'number' && !Number.isFinite(value)
+            || capability.type !== 'number' && ['gt', 'lt'].includes(control.operator.value)) throw Error(diagnosisText('Check the comparison and value.', 'Vergleich und Wert prüfen.'));
+          return { device: device.id, capability: capability.id, operator: control.operator.value, value };
+        });
+        if (when.device === expect.device && when.capability === expect.capability) throw Error(diagnosisText('Select two distinct capabilities.', 'Zwei verschiedene Eigenschaften auswählen.'));
+        const rule = { id: `rule-${Date.now()}`, name: byId('diagnostics-rule-name').value, when, expect, graceMinutes: Number(byId('diagnostics-rule-grace').value) };
+        api('POST', '/watchdog', { correlationRules: [...(watchdogOverview.config.correlationRules || []), rule] }).then(renderWatchdog)
+          .catch(error => { byId('status').textContent = String(error); });
+      } catch (error) { byId('status').textContent = String(error); }
+    });
+  }
+
+  function renderCorrelationRules(overview) {
+    const list = byId('diagnostics-rule-list'); list.replaceChildren();
+    for (const rule of overview.config.correlationRules || []) {
+      const names = new Map((overview.correlationDevices || []).map(device => [device.id, device.name]));
+      const describe = signal => `${names.get(signal.device) || signal.device} · ${signal.capability} ${{ eq: '=', ne: '≠', gt: '>', lt: '<' }[signal.operator]} ${signal.value}`;
+      list.append(disclosure(rule.name, container => {
+        const description = document.createElement('p'); description.textContent = `${describe(rule.when)} → ${describe(rule.expect)} · ${rule.graceMinutes} min`;
+        const button = document.createElement('button'); button.className = 'secondary hy-nostyle'; button.type = 'button';
+        button.textContent = rule.enabled ? diagnosisText('Pause', 'Pausieren') : diagnosisText('Enable', 'Aktivieren');
+        button.addEventListener('click', () => api('POST', '/watchdog', { correlationRules: overview.config.correlationRules.map(item => item.id === rule.id ? { ...item, enabled: !item.enabled } : item) })
+          .then(renderWatchdog).catch(error => { byId('status').textContent = String(error); }));
+        container.append(description, button);
+      }));
+    }
+    byId('diagnostics-rule-form').hidden = (overview.config.correlationRules?.length || 0) >= 40;
+  }
   function renderWatchdog(overview) {
     if (!overview?.config) return;
     watchdogOverview = overview;
@@ -746,6 +940,8 @@
     byId('watchdog-enabled').checked = config.enabled;
     byId('watchdog-timeline').checked = config.timeline;
     byId('watchdog-flow-trigger').checked = config.flowTrigger;
+    byId('diagnostics-flow-alerts').checked = config.notifyNewFlowProblems === true;
+    byId('diagnostics-digest').value = config.digest || 'off';
     byId('watchdog-check').value = config.checkHours;
     byId('watchdog-stale').value = config.staleHours;
     byId('watchdog-repeat').value = config.repeatHours;
@@ -755,6 +951,8 @@
     byId('vacation-until').value = config.vacation?.until ? new Date(config.vacation.until).toISOString().slice(0, 16) : '';
     byId('overview-vacation-state').textContent = byId('vacation-enabled').checked ? config.vacation?.until ? `Aktiv bis ${new Date(config.vacation.until).toLocaleString()}` : 'Aktiv' : 'Aus';
     renderMonitoring(overview);
+    renderDiagnosis(overview);
+    renderCorrelationRules(overview);
     renderZoneFilter(overview);
     renderDeviceList();
     renderCheckboxList('watchdog-ignore', overview.batteryDevices || [], new Set(config.ignoredDeviceIds || []));
@@ -768,13 +966,15 @@
   async function loadBackupStatus() {
     try {
       const schedule = await api('GET', '/schedule');
+      if (watchdogOverview?.diagnostics) return;
       byId('overview-backup-state').textContent = schedule?.lastStatus === 'ok' && schedule.lastRun ? `Letztes Backup: ${new Date(schedule.lastRun).toLocaleString()}`
         : schedule?.lastStatus && schedule.lastStatus !== 'ok' ? `Letzter Versuch: ${schedule.lastStatus}` : schedule?.enabled ? 'Zeitplan aktiv' : 'Kein aktiver Zeitplan';
-    } catch (_) { byId('overview-backup-state').textContent = 'Backup-Status nicht verfügbar'; }
+    } catch (_) { if (!watchdogOverview?.diagnostics) byId('overview-backup-state').textContent = 'Backup-Status nicht verfügbar'; }
   }
   async function saveWatchdog() {
     const body = {
       enabled: byId('watchdog-enabled').checked, timeline: byId('watchdog-timeline').checked, flowTrigger: byId('watchdog-flow-trigger').checked,
+      notifyNewFlowProblems: byId('diagnostics-flow-alerts').checked, digest: byId('diagnostics-digest').value,
       pushUserIds: watchdogOverview?.pushUsersError ? watchdogOverview.config.pushUserIds || [] : checkedIds('watchdog-users'),
       checkHours: Number(byId('watchdog-check').value), staleHours: Number(byId('watchdog-stale').value), repeatHours: Number(byId('watchdog-repeat').value),
       ignoredDeviceIds: checkedIds('watchdog-ignore'),
@@ -787,7 +987,7 @@
   async function testWatchdog() { await api('POST', '/watchdog/test'); byId('status').textContent = t('testSent'); }
   async function scan() {
     const button = byId('scan'); button.disabled = true; button.textContent = t('scanning');
-    try { const result = await api('POST', '/scan'); render(result.report, result.annotations); }
+    try { const result = await api('POST', '/scan'); render(result.report, result.annotations); await loadWatchdog(); }
     catch (error) { byId('status').textContent = error.message || String(error); }
     finally { button.disabled = false; button.textContent = t('scan'); }
   }
@@ -843,6 +1043,10 @@
     if (appHomey && typeof appHomey.ready === 'function') appHomey.ready();
     setupTabs();
     setupMigration();
+    setupCorrelationRules();
+    byId('diagnostics-filter').addEventListener('change', () => { diagnosticsLimit = 12; renderDiagnosis(watchdogOverview); });
+    byId('diagnostics-more').addEventListener('click', () => { diagnosticsLimit += 12; renderDiagnosis(watchdogOverview); });
+    byId('diagnostics-refresh').addEventListener('click', scan);
     byId('scan').addEventListener('click', scan); byId('export').addEventListener('click', exportReport);
     byId('category-filter').addEventListener('change', (event) => { activeCategory = event.target.value; byId('management-category-filter').value = activeCategory; render(latestReport, latestAnnotations); });
     byId('management-category-filter').addEventListener('change', (event) => { activeCategory = event.target.value; byId('category-filter').value = activeCategory; render(latestReport, latestAnnotations); });

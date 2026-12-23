@@ -46,5 +46,9 @@
   "1.0.0": {
     "en": "Dr. Wau identity, root project structure and explicit legacy configuration migration. Credentials excluded; legacy app preserved and test notifications disabled.",
     "de": "Dr.-Wau-Identität, bereinigte Projektstruktur und ausdrückliche Legacy-Konfigurationsmigration. Zugangsdaten ausgeschlossen; alte App erhalten und Testwarnungen deaktiviert."
+  },
+  "1.1.0": {
+    "en": "Adds a problem center, adaptive contact inactivity detection, per-reading diagnostics, scheduled Flow checks and optional digests.",
+    "de": "Ergänzt Problemzentrale, adaptive Kontakterkennung, Diagnose einzelner Messwerte, automatische Flow-Prüfungen und optionale Zusammenfassungen."
   }
 }

@@ -17,6 +17,9 @@ module.exports = {
       annotations: homey.app.getFindingManagement(),
     };
   },
+  async previewScan({ homey }) {
+    return homey.app.previewScan();
+  },
 
   async updateFinding({ homey, body }) {
     return homey.app.updateFindingAnnotation(body);

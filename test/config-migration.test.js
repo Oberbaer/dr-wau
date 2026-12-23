@@ -22,11 +22,12 @@ function legacy() {
 }
 const exported = () => m.createExport(legacy());
 
-test('1.0.0 identity and version carriers agree at the repository root', () => {
+test('Dr. Wau identity and version carriers agree at the repository root', () => {
+  const version = require('../package.json').version;
   for (const file of ['.homeycompose/app.json', 'app.json', 'package.json', 'package-lock.json']) {
     const data = JSON.parse(fs.readFileSync(path.join(__dirname, '..', file)));
-    assert.equal(data.version, '1.0.0'); assert.equal(data.id || data.name, m.APP_ID);
-    if (data.packages) assert.equal(data.packages[''].version, '1.0.0');
+    assert.equal(data.version, version); assert.equal(data.id || data.name, m.APP_ID);
+    if (data.packages) assert.equal(data.packages[''].version, version);
   }
   assert.equal(fs.existsSync(path.join(__dirname, '..', 'Homey_Watchdog')), false);
 });

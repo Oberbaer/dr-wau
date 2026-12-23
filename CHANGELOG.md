@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- Detect prolonged contact inactivity independently of native communication and battery timestamps. Preserve sampled activity through long gaps and bootstrap from bounded, driver-origin boolean Insights.
+- Diagnose individual readings, plausibility and timestamped trends. Group device, Flow, app and backup findings in one overview with case history and affected Flows.
+- Run periodic Flow analysis when automatic monitoring is enabled. Show coverage, notification delivery, backup receipts, and available system resources. Optional critical Flow warnings and digests use explicitly configured channels.
+- Compare explicitly paired states after a grace period and group multiple unavailable devices that share an app. Provide a read-only Flow preview and preserve the existing configuration and branding.
+
 ## 1.0.0
 
 - Contain unusual backup job rejections, bound JSON output before allocation, minimize device runtime fields, serialize API reads, and report privacy-safe backup progress and memory metrics. Real crash attribution and controlled live backup acceptance remain release blockers; see `docs/backup-crash-1.0.0.md`.

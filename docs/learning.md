@@ -1,7 +1,7 @@
-# Device learning in Dr. Wau 1.0.0
+# Device learning in Dr. Wau 1.1.0
 
-The learning model introduced in 0.7.1 remains compatible in 1.0.0. The new
-app identity requires the explicit [configuration migration](migration.md).
+The learning model introduced in 0.7.1 remains compatible in 1.1.0. Transfers
+between app identities use the explicit [configuration migration](migration.md).
 
 ## Current evidence and historical learning
 
@@ -16,12 +16,13 @@ times remain indirect evidence: they do not prove a periodic radio heartbeat.
 History remains in the separate `device_learning_state_v1` setting, schema 1.
 Existing 0.7.0 `events` are accepted when `rawEvents` is absent; no state reset
 or configuration migration is required. Previously rejected history can be
-recovered only while the underlying real logs remain available. The existing
-bounded Insights request window is unchanged.
+recovered only while the underlying real logs remain available. A rotating,
+bounded pass requests available historical Boolean changes for under-observed
+contacts and verifies event provenance.
 
 ## Deterministic pipeline and counts
 
-1. Merge old and incoming actual timestamps within the last 90 days. Skip new
+1. Merge old and incoming actual timestamps. Technical evidence expires after 90 days. Skip new
    interaction evidence during vacation, retaining technical evidence.
 2. Remove exact timestamp repeats. For a shared timestamp, prefer interaction,
    native, Insights, then capability provenance, independently of input order.
@@ -105,8 +106,8 @@ timestamps when its model differs; settings and suppression are preserved.
 Only timestamps with interaction provenance form activity blocks. Native and
 battery timestamps remain communication evidence and cannot create usage.
 Exact duplicates are removed by the same bounded pipeline. At most 384 raw
-records and 96 minute groups are retained over 90 days; activity is calculated
-from their actual interaction records, not invented intermediate reports.
+records and 96 minute groups are retained. Up to 96 contact interactions retain
+their slots through prolonged inactivity and new technical evidence.
 
 Group interactions in a **fixed 30-minute window from the first event** of
 each block. Use the first and last real timestamp as block boundaries. A later
@@ -123,8 +124,8 @@ number of excluded pauses are exposed. Raw periodic interval statistics remain
 available separately, but their P90/P10 **never decides activity confidence**.
 
 Observation days are UTC calendar days from the first retained interaction
-through evaluation time, including the current partial day and **all silent
-days**. Active days count days with a real interaction, including interactions
+through the last verified interaction, including silent days within completed
+gaps. The current gap is compared with this historical baseline. Active days count days with a real interaction, including interactions
 in a block that crosses midnight. Excluding a pause outlier does not exclude
 days from coverage. The elapsed duration is also retained; this avoids assigning
 high confidence just by crossing midnight. These are observed timestamps, not
@@ -141,6 +142,12 @@ pause/P95 <= 2, with positive P90. Confidence is:
 - `medium`: at least 7 calendar days **and 6 elapsed days**, 7 blocks,
   60% active days and stable upper pauses.
 - `low`: a visible pattern meeting the basic gates, below medium/high.
+
+A separate prolonged-inactivity check can flag irregular but frequently used
+contacts with at least 10 active days and at least 60% active-day coverage over
+at least 14 historical days. Its threshold is four times the longest recently
+observed gap, with a minimum of seven days. The case carries limited confidence
+about the activity pattern. It never asserts radio silence.
 
 Only medium/high yields a learned automatic silence threshold:
 
