@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- Keep Automation Health available when Homey denies RSS or other optional metrics. Reuse the V8 heap fallback used by backup diagnostics.
+- Stream Flow collections and retain only the data used by the existing analysis. Serialize Automation Health and device diagnostics and avoid retaining fresh reads in SDK caches.
+
 ## 1.1.0
 
 - Detect prolonged contact inactivity independently of native communication and battery timestamps. Preserve sampled activity through long gaps and bootstrap from bounded, driver-origin boolean Insights.

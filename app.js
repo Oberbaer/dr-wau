@@ -2,7 +2,7 @@
 
 const Homey = require('homey');
 const { HomeyAPI } = require('homey-api');
-const { analyzeSnapshot, applyFindingAnnotations, findingId } = require('./lib/analyzer');
+const { analyzeSnapshot, applyFindingAnnotations, findingId, compactFlow } = require('./lib/analyzer');
 const { evaluateBatteryDevices, isWatchedDevice, markDelivered, normalizeConfig, notificationRoutes } = require('./lib/battery-watchdog');
 const { isZoneExcluded, zoneMap } = require('./lib/zone-exclusions');
 const { collectHeartbeatInsights } = require('./lib/heartbeat-insights');
@@ -28,6 +28,7 @@ const CASE_HISTORY_HEALTH = 'diagnosis_health_history_v1';
 const CASE_HISTORY_DEVICES = 'diagnosis_device_history_v1';
 const DIAGNOSIS_DELIVERY = 'diagnosis_delivery_v1';
 const DAY = 24 * 3600000;
+const FRESH_READ = { $cache: false, $updateCache: false, $timeout: 10000 };
 
 function restoreBaseReport(report) {
   if (!report) return null;
@@ -189,10 +190,17 @@ class DrWauApp extends Homey.App {
   }
 
   async getWatchdogOverview() {
+    if (!this.watchdogOverviewPromise) {
+      this.watchdogOverviewPromise = this.withDiagnosticWork(() => this.readWatchdogOverview()).finally(() => { this.watchdogOverviewPromise = null; });
+    }
+    return this.watchdogOverviewPromise;
+  }
+
+  async readWatchdogOverview() {
     const api = await this.ensureApi();
     const [devices, zonesRaw] = await Promise.all([
       api.call({ method: 'GET', path: '/api/manager/devices/device/' }),
-      api.zones.getZones({ $cache: false }),
+      api.zones.getZones(FRESH_READ),
     ]);
     const ignored = new Set(this.watchdogConfig.ignoredDeviceIds);
     const ignoredZones = new Set(this.watchdogConfig.ignoredZoneIds);
@@ -372,7 +380,7 @@ class DrWauApp extends Homey.App {
 
   async runBatteryWatchdog(source = 'settings') {
     if (this.watchdogPromise) return this.watchdogPromise;
-    this.watchdogPromise = this.performBatteryWatchdog(source).finally(() => { this.watchdogPromise = null; });
+    this.watchdogPromise = this.withDiagnosticWork(() => this.performBatteryWatchdog(source)).finally(() => { this.watchdogPromise = null; });
     return this.watchdogPromise;
   }
 
@@ -383,7 +391,7 @@ class DrWauApp extends Homey.App {
       const api = await this.ensureApi();
       const [devices, zones] = await Promise.all([
         api.call({ method: 'GET', path: '/api/manager/devices/device/' }),
-        api.zones.getZones({ $cache: false }),
+        api.zones.getZones(FRESH_READ),
       ]);
       const evaluation = await this.evaluateWatchdogSnapshot(devices, zones, startedAt, true);
       await this.homey.settings.set(LEARNING_SETTING, this.learningState);
@@ -447,9 +455,16 @@ class DrWauApp extends Homey.App {
   }
 
   async previewBatteryWatchdog() {
+    if (!this.watchdogPreviewPromise) {
+      this.watchdogPreviewPromise = this.withDiagnosticWork(() => this.readWatchdogPreview()).finally(() => { this.watchdogPreviewPromise = null; });
+    }
+    return this.watchdogPreviewPromise;
+  }
+
+  async readWatchdogPreview() {
     const api = await this.ensureApi();
     const [devices, zones] = await Promise.all([
-      api.call({ method: 'GET', path: '/api/manager/devices/device/' }), api.zones.getZones({ $cache: false }),
+      api.call({ method: 'GET', path: '/api/manager/devices/device/' }), api.zones.getZones(FRESH_READ),
     ]);
     const evaluation = await this.evaluateWatchdogSnapshot(devices, zones);
     return { version: this.homey.app.manifest.version, notificationMode: 'disabled', checkedAt: new Date().toISOString(),
@@ -568,9 +583,17 @@ class DrWauApp extends Homey.App {
     if (changed) await this.homey.settings.set(ANNOTATIONS_SETTING, this.findingAnnotations);
   }
 
+  withDiagnosticWork(operation) {
+    const work = (this.diagnosticTail || Promise.resolve()).then(operation);
+    const tail = work.then(() => {}, () => {});
+    this.diagnosticTail = tail;
+    void tail.then(() => { if (this.diagnosticTail === tail) this.diagnosticTail = null; });
+    return work;
+  }
+
   async runScan(source = 'settings') {
     if (this.scanPromise) return this.scanPromise;
-    this.scanPromise = Promise.resolve(this.scanPreviewPromise).catch(() => {}).then(() => this.performScan(source)).finally(() => {
+    this.scanPromise = this.withDiagnosticWork(() => this.performScan(source)).finally(() => {
       this.scanPromise = null;
     });
     return this.scanPromise;
@@ -578,12 +601,53 @@ class DrWauApp extends Homey.App {
 
   async previewScan() {
     if (this.scanPromise) return this.scanPromise;
-    if (!this.scanPreviewPromise) this.scanPreviewPromise = this.performScan('preview', false).finally(() => { this.scanPreviewPromise = null; });
+    if (!this.scanPreviewPromise) {
+      this.scanPreviewPromise = this.withDiagnosticWork(() => this.performScan('preview', false)).finally(() => { this.scanPreviewPromise = null; });
+    }
     return this.scanPreviewPromise;
   }
 
   async performScan(source, save = true) {
     const api = await this.ensureApi();
+    this.backupDiagnostics?.record('automation-scan-start');
+    const { report, context } = await this.collectAutomationReport(api, source);
+    const coverage = report.coverage;
+    report.resources = await readResources(api, this.memoryWarnings || 0, this.latestBaseReport?.resources);
+    this.backupDiagnostics?.record('automation-scan-complete', { count: report.findings.length });
+
+    if (!save) return report;
+    const priorHistory = this.homey.settings.get?.(CASE_HISTORY_HEALTH) || {};
+    const complete = Object.values(coverage).every(value => value.ok);
+    const at = report.generatedAt;
+    const backup = this.backupDiagnosis();
+    const history = {
+      health: updateHistory(priorHistory.health, groupProblems(fromReport(report)), at, () => complete),
+      backup: updateHistory(priorHistory.backup, casesFromBackup(backup, at), at, () => backup.status === 'ok'),
+      context: updateHistory(priorHistory.context, groupProblems(context.findings), at, old => context.observed[old.id] === false),
+    };
+    report.changes = { complete, new: Object.values(history.health).filter(row => row.phase === 'new' && row.lastSeen === at).length,
+      newCritical: Object.values(history.health).filter(row => ['new', 'worsened'].includes(row.phase) && row.priority === 'critical' && row.lastSeen === at).length };
+    if (complete) {
+      await this.homey.settings.set(CASE_HISTORY_HEALTH, history);
+      if (priorHistory.health && this.watchdogConfig.enabled && this.watchdogConfig.notifyNewFlowProblems) {
+        const delivery = this.homey.settings.get(DIAGNOSIS_DELIVERY) || {};
+        const routes = notificationRoutes(this.watchdogConfig);
+        const changed = groupProblems(fromReport(report)).filter(problem => (problem.flow || problem.affected.length) && !problem.ignored
+          && ['new', 'worsened'].includes(history.health[problem.id]?.phase) && problem.priority === 'critical');
+        const updated = new Set(changed.map(problem => problem.id));
+        delivery.pending = [...(delivery.pending || []).filter(row => !updated.has(row.id)), ...changed.filter(() => routes.length)
+          .map(({ id, target, title }) => ({ id, target, title, routes, at: Date.parse(at) }))].slice(-100);
+        await this.homey.settings.set(DIAGNOSIS_DELIVERY, delivery);
+      }
+    }
+    await this.recordAnnotationSightings(report);
+    this.latestBaseReport = report;
+    const managedReport = this.getReport();
+    await this.homey.settings.set(REPORT_SETTING, managedReport);
+    return managedReport;
+  }
+
+  async collectAutomationReport(api, source) {
     const coverage = {};
 
     const read = async (key, operation, fallback = {}) => {
@@ -606,17 +670,37 @@ class DrWauApp extends Homey.App {
       }
     };
 
-    const [normalFlows, advancedFlowsRaw, flowFolders, devices, variables, apps, zones] = await Promise.all([
-      read('normalFlows', () => api.flow.getFlows({ $cache: false })),
-      read('advancedFlows', () => api.flow.getAdvancedFlows({ $cache: false })),
-      read('flowFolders', () => api.flow.getFlowFolders({ $cache: false })),
-      read('devices', () => api.devices.getDevices({ $cache: false })),
-      read('variables', () => api.logic.getVariables({ $cache: false })),
-      read('apps', () => api.apps.getApps({ $cache: false })),
-      read('zones', () => api.zones.getZones({ $cache: false })),
-    ]);
+    const flowFolders = await read('flowFolders', () => api.flow.getFlowFolders(FRESH_READ));
+    const devices = await read('devices', () => api.devices.getDevices(FRESH_READ));
+    const variables = await read('variables', () => api.logic.getVariables(FRESH_READ));
+    const apps = await read('apps', () => api.apps.getApps(FRESH_READ));
+    const zones = await read('zones', () => api.zones.getZones(FRESH_READ));
 
-    const advancedFlows = { ...advancedFlowsRaw };
+    const cardCatalog = {};
+    const methods = { trigger: 'getFlowCardTriggers', condition: 'getFlowCardConditions', action: 'getFlowCardActions' };
+    for (const [type, method] of Object.entries(methods)) {
+      if (typeof api.flow[method] !== 'function') continue;
+      const entries = await read(`cards:${type}`, () => api.flow[method](FRESH_READ));
+      const ids = new Set(Object.values(entries).map(card => card?.id).filter(id => typeof id === 'string' && id.startsWith('homey:')));
+      if (ids.size) cardCatalog[type] = ids;
+      else if (coverage[`cards:${type}`].ok) coverage[`cards:${type}`].ok = false;
+    }
+    this.backupDiagnostics?.record('automation-scan-inventory', { devices: Object.keys(devices).length });
+
+    let flowReader;
+    const readFlowCollection = async (type, method) => {
+      if (!this.createBackupFlowReader) {
+        const rows = await api.flow[method](FRESH_READ);
+        return Object.fromEntries(Object.entries(rows).map(([id, row]) => [row.id || id, compactFlow(row, id, type)]));
+      }
+      flowReader ||= await this.createBackupFlowReader();
+      const flows = Object.create(null);
+      await flowReader(type, (id, row) => { flows[row.id || id] = compactFlow(row, id, type); });
+      return flows;
+    };
+    const normalFlows = await read('normalFlows', () => readFlowCollection('standard', 'getFlows'));
+    const advancedFlows = await read('advancedFlows', () => readFlowCollection('advanced', 'getAdvancedFlows'));
+    this.backupDiagnostics?.record('automation-scan-flows', { standardFlows: Object.keys(normalFlows).length, advancedFlows: Object.keys(advancedFlows).length });
     const incomplete = Object.values(advancedFlows).filter((flow) => flow?.id && !flow.cards);
     if (incomplete.length && typeof api.flow.getAdvancedFlow === 'function') {
       let cursor = 0;
@@ -624,9 +708,9 @@ class DrWauApp extends Homey.App {
         while (cursor < incomplete.length) {
           const flow = incomplete[cursor++];
           try {
-            const detail = await api.flow.getAdvancedFlow({ id: flow.id, $cache: false });
+            const detail = await api.flow.getAdvancedFlow({ id: flow.id, ...FRESH_READ });
             if (!detail?.id || !detail.cards) throw Error('Advanced Flow graph missing');
-            advancedFlows[detail.id] = detail;
+            advancedFlows[detail.id] = compactFlow(detail, detail.id, 'advanced');
           } catch (error) {
             coverage[`advancedFlow:${flow.id}`] = {
               ok: false,
@@ -636,16 +720,6 @@ class DrWauApp extends Homey.App {
         }
       }
       await Promise.all(Array.from({ length: Math.min(3, incomplete.length) }, worker));
-    }
-
-    const cardCatalog = {};
-    const methods = { trigger: 'getFlowCardTriggers', condition: 'getFlowCardConditions', action: 'getFlowCardActions' };
-    for (const [type, method] of Object.entries(methods)) {
-      if (typeof api.flow[method] !== 'function') continue;
-      const entries = await read(`cards:${type}`, () => api.flow[method]({ $cache: false, $timeout: 8000 }));
-      const ids = new Set(Object.values(entries).map(card => card?.id).filter(id => typeof id === 'string' && id.startsWith('homey:')));
-      if (ids.size) cardCatalog[type] = ids;
-      else if (coverage[`cards:${type}`].ok) coverage[`cards:${type}`].ok = false;
     }
 
     const report = analyzeSnapshot({
@@ -680,38 +754,7 @@ class DrWauApp extends Homey.App {
     }
     report.appCrashes = coverage.apps.ok ? appCrashes : this.latestBaseReport?.appCrashes || {};
     report.diagnostics = context.findings;
-    report.resources = await readResources(api, this.memoryWarnings || 0, this.latestBaseReport?.resources);
-
-    if (!save) return report;
-    const priorHistory = this.homey.settings.get?.(CASE_HISTORY_HEALTH) || {};
-    const complete = Object.values(coverage).every(value => value.ok);
-    const at = report.generatedAt;
-    const backup = this.backupDiagnosis();
-    const history = {
-      health: updateHistory(priorHistory.health, groupProblems(fromReport(report)), at, () => complete),
-      backup: updateHistory(priorHistory.backup, casesFromBackup(backup, at), at, () => backup.status === 'ok'),
-      context: updateHistory(priorHistory.context, groupProblems(context.findings), at, old => context.observed[old.id] === false),
-    };
-    report.changes = { complete, new: Object.values(history.health).filter(row => row.phase === 'new' && row.lastSeen === at).length,
-      newCritical: Object.values(history.health).filter(row => ['new', 'worsened'].includes(row.phase) && row.priority === 'critical' && row.lastSeen === at).length };
-    if (complete) {
-      await this.homey.settings.set(CASE_HISTORY_HEALTH, history);
-      if (priorHistory.health && this.watchdogConfig.enabled && this.watchdogConfig.notifyNewFlowProblems) {
-        const delivery = this.homey.settings.get(DIAGNOSIS_DELIVERY) || {};
-        const routes = notificationRoutes(this.watchdogConfig);
-        const changed = groupProblems(fromReport(report)).filter(problem => (problem.flow || problem.affected.length) && !problem.ignored
-          && ['new', 'worsened'].includes(history.health[problem.id]?.phase) && problem.priority === 'critical');
-        const updated = new Set(changed.map(problem => problem.id));
-        delivery.pending = [...(delivery.pending || []).filter(row => !updated.has(row.id)), ...changed.filter(() => routes.length)
-          .map(({ id, target, title }) => ({ id, target, title, routes, at: Date.parse(at) }))].slice(-100);
-        await this.homey.settings.set(DIAGNOSIS_DELIVERY, delivery);
-      }
-    }
-    await this.recordAnnotationSightings(report);
-    this.latestBaseReport = report;
-    const managedReport = this.getReport();
-    await this.homey.settings.set(REPORT_SETTING, managedReport);
-    return managedReport;
+    return { report, context };
   }
 }
 

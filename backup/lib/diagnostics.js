@@ -5,7 +5,8 @@ function memoryUsage(){
   try{return process.memoryUsage();}catch(_){
     // Homey's restricted runtime can reject libuv's RSS lookup. V8 heap
     // counters remain usable; RSS is then read by the external Homey collector.
-    const heap=getHeapStatistics();return {heapUsed:heap.used_heap_size,heapTotal:heap.total_heap_size};
+    try {const heap=getHeapStatistics();return {heapUsed:heap.used_heap_size,heapTotal:heap.total_heap_size};}
+    catch (_) {return {};}
   }
 }
 // Bounded, content-free runtime records mirrored to an owner's local collector.
@@ -25,3 +26,4 @@ class Diagnostics {
   snapshot(){const memory=memoryUsage();return {startedAt:this.startedAt,sequence:this.sequence,memory:{heapUsed:memory.heapUsed,heapTotal:memory.heapTotal,rss:memory.rss},entries:this.entries.map(x=>({...x}))};}
 }
 module.exports=Diagnostics;
+module.exports.memoryUsage=memoryUsage;
