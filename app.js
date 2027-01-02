@@ -11,6 +11,7 @@ const { isVacationActive, vacationExpiryDelay } = require('./lib/vacation');
 const { notificationPrefix } = require('./lib/watchdog-messages');
 const { fromReport, fromDevices, backupHealth, casesFromBackup, groupProblems, updateHistory, displayProblems } = require('./lib/problem-center');
 const { diagnoseContext, readResources } = require('./lib/context-diagnostics');
+const production = require('./lib/production-monitor');
 const BackupApp = require('./backup/app');
 const migration = require('./lib/config-migration');
 
@@ -149,7 +150,7 @@ class DrWauApp extends Homey.App {
     this.watchdogTimer = null;
     this.nextWatchdogAt = null;
     if (!this.watchdogConfig.enabled) return;
-    const interval = this.watchdogConfig.checkHours * 3600000;
+    const interval = this.watchdogConfig.production ? 60000 : this.watchdogConfig.checkHours * 3600000;
     this.nextWatchdogAt = Date.now() + interval;
     this.watchdogTimer = this.homey.setInterval(() => {
       this.nextWatchdogAt = Date.now() + interval;
@@ -158,7 +159,12 @@ class DrWauApp extends Homey.App {
   }
 
   async runScheduledDiagnostics() {
-    if (this.scheduler?.busy || this.network?.busy || this.exportBusy) return;
+    if (this.scheduler?.busy || this.network?.busy || this.exportBusy || this.productionWork) return;
+    if (this.watchdogConfig.production) {
+      this.productionWork = production.tick(this);
+      try { await this.productionWork; } finally { this.productionWork = null; }
+      return;
+    }
     try { await this.runBatteryWatchdog('schedule'); }
     finally {
       const last = Date.parse(this.latestBaseReport?.generatedAt);
@@ -199,7 +205,7 @@ class DrWauApp extends Homey.App {
   async readWatchdogOverview() {
     const api = await this.ensureApi();
     const [devices, zonesRaw] = await Promise.all([
-      api.call({ method: 'GET', path: '/api/manager/devices/device/' }),
+      api.call({ method: 'GET', path: '/api/manager/devices/device/', $timeout: 10000 }),
       api.zones.getZones(FRESH_READ),
     ]);
     const ignored = new Set(this.watchdogConfig.ignoredDeviceIds);
@@ -294,7 +300,9 @@ class DrWauApp extends Homey.App {
       this.learningState = { schema: 1, devices: { ...(this.learningState.devices || {}) } };
       delete this.learningState.devices[id];
       await this.homey.settings.set(LEARNING_SETTING, this.learningState);
-      await this.homey.settings.set(OBSERVATIONS_SETTING, evaluation.observations);
+      const observations = { ...(this.homey.settings.get(OBSERVATIONS_SETTING) || {}) };
+      delete observations[id];
+      await this.homey.settings.set(OBSERVATIONS_SETTING, observations);
     }
     await this.homey.settings.set(WATCHDOG_CONFIG_SETTING, this.watchdogConfig);
     return this.getWatchdogOverview();
@@ -311,7 +319,7 @@ class DrWauApp extends Homey.App {
     if (!notificationRoutes(this.watchdogConfig).includes(route)) return false;
     const user = users.get(route.slice(5));
     if (!user) throw new Error('Ein ausgewählter Push-Empfänger ist nicht mehr verfügbar.');
-    return client.flow.runFlowCardAction({ id: cardId, args: { user: { id: user.id, name: user.name }, text } });
+    return client.flow.runFlowCardAction({ id: cardId, args: { user: { id: user.id, name: user.name }, text }, $timeout: 10000 });
   }
 
   async deliverWatchdogMessage(text) {
@@ -390,16 +398,17 @@ class DrWauApp extends Homey.App {
       await this.expireVacationIfDue(startedAt);
       const api = await this.ensureApi();
       const [devices, zones] = await Promise.all([
-        api.call({ method: 'GET', path: '/api/manager/devices/device/' }),
+        api.call({ method: 'GET', path: '/api/manager/devices/device/', $timeout: 10000 }),
         api.zones.getZones(FRESH_READ),
       ]);
       const evaluation = await this.evaluateWatchdogSnapshot(devices, zones, startedAt, true);
       await this.homey.settings.set(LEARNING_SETTING, this.learningState);
+      await this.homey.settings.set(OBSERVATIONS_SETTING, evaluation.observations);
       const context = {};
       let deliveryFailures = 0;
       let deliveredBatches = 0;
       const deliveryByRoute = {};
-      for (const route of notificationRoutes(evaluation.config)) {
+      for (const route of evaluation.config.production ? [] : notificationRoutes(evaluation.config)) {
         const routeStatus = deliveryByRoute[route] = { delivered: 0, failed: 0, disabled: 0 };
         for (const kind of ['problem', 'recovery']) {
           const rank = { critical: 3, high: 2, warning: 1 };
@@ -584,7 +593,10 @@ class DrWauApp extends Homey.App {
   }
 
   withDiagnosticWork(operation) {
-    const work = (this.diagnosticTail || Promise.resolve()).then(operation);
+    const work = (this.diagnosticTail || Promise.resolve()).then(() => {
+      if (this.network?.busy || this.exportBusy) throw Error('Sicherung läuft. Prüfung nach Abschluss erneut versuchen.');
+      return operation();
+    });
     const tail = work.then(() => {}, () => {});
     this.diagnosticTail = tail;
     void tail.then(() => { if (this.diagnosticTail === tail) this.diagnosticTail = null; });
@@ -629,7 +641,7 @@ class DrWauApp extends Homey.App {
       newCritical: Object.values(history.health).filter(row => ['new', 'worsened'].includes(row.phase) && row.priority === 'critical' && row.lastSeen === at).length };
     if (complete) {
       await this.homey.settings.set(CASE_HISTORY_HEALTH, history);
-      if (priorHistory.health && this.watchdogConfig.enabled && this.watchdogConfig.notifyNewFlowProblems) {
+      if (priorHistory.health && this.watchdogConfig.enabled && !this.watchdogConfig.production && this.watchdogConfig.notifyNewFlowProblems) {
         const delivery = this.homey.settings.get(DIAGNOSIS_DELIVERY) || {};
         const routes = notificationRoutes(this.watchdogConfig);
         const changed = groupProblems(fromReport(report)).filter(problem => (problem.flow || problem.affected.length) && !problem.ignored
@@ -649,10 +661,12 @@ class DrWauApp extends Homey.App {
 
   async collectAutomationReport(api, source) {
     const coverage = {};
+    const deadline = Date.now() + 150000;
 
     const read = async (key, operation, fallback = {}) => {
       const startedAt = Date.now();
       try {
+        if (startedAt >= deadline) throw Error('Scan time budget exhausted');
         const value = await operation();
         coverage[key] = {
           ok: true,
@@ -708,6 +722,7 @@ class DrWauApp extends Homey.App {
         while (cursor < incomplete.length) {
           const flow = incomplete[cursor++];
           try {
+            if (Date.now() >= deadline) throw Error('Scan time budget exhausted');
             const detail = await api.flow.getAdvancedFlow({ id: flow.id, ...FRESH_READ });
             if (!detail?.id || !detail.cards) throw Error('Advanced Flow graph missing');
             advancedFlows[detail.id] = compactFlow(detail, detail.id, 'advanced');

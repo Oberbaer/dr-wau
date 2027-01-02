@@ -193,6 +193,7 @@
     <section id="device-detail" class="device-detail" hidden aria-live="polite"><div class="section-heading"><h3 id="detail-name"></h3><button type="button" class="secondary hy-nostyle" id="detail-close">Schließen</button></div><p id="detail-status"></p><p id="detail-simple"></p><div class="actions"><button class="hy-nostyle" type="button" id="detail-confirm">Profil bestätigen</button><button type="button" class="secondary hy-nostyle" id="detail-auto">Zurück auf automatisch</button><button type="button" class="secondary hy-nostyle" id="detail-ignore">Gerät ignorieren</button></div><details><summary>Mehr Einstellungen</summary><div class="detail-grid"><label>Profil<select id="detail-profile"><option value="auto">Automatisch lernen</option><option value="contact">Kontakt</option><option value="motion">Bewegungsmelder</option><option value="safety">Rauch-/Wassermelder</option><option value="sensor">Messsensor</option><option value="button">Taster</option><option value="vacuum">Staubsauger</option><option value="generic">Allgemein</option><option value="event_only">Nur Ereignisse</option><option value="disabled">Funkstille nicht überwachen</option></select></label><label>Eigene Warnschwelle (Stunden)<input id="detail-threshold" type="number" min="1" max="720"></label><label>Im Urlaub<select id="detail-vacation"><option value="auto">Automatisch</option><option value="normal">Normal überwachen</option><option value="extend">Schwelle verlängern</option><option value="pause">Funkstille pausieren</option></select></label><label>Verlängerung ×<input id="detail-factor" type="number" min="1" max="8" step="0.5" value="2"></label></div><button class="hy-nostyle" type="button" id="detail-save">Eigene Einstellungen speichern</button><button type="button" class="danger hy-nostyle" id="detail-reset-learning">Lernhistorie neu beginnen</button></details><details><summary>Warum glaubt Dr. Wau das?</summary><pre id="detail-expert"></pre></details></section>
     <details id="watchdog-advanced"><summary>Erweiterte Einstellungen</summary>
     <div class="watchdog-grid">
+      <label class="check"><input id="watchdog-production" type="checkbox"><span data-i18n="productionSchedule">Prioritätsmeldungen und gestaffelte Prüfungen</span></label>
       <label><span data-i18n="checkHours">Check interval (hours)</span><input id="watchdog-check" type="number" min="1" max="168"></label>
       <label><span data-i18n="staleHours">Warn after (hours)</span><input id="watchdog-stale" type="number" min="1" max="720"></label>
       <label><span data-i18n="repeatHours">Repeat after (hours)</span><input id="watchdog-repeat" type="number" min="1" max="168"></label>
@@ -304,6 +305,7 @@
 (() => {
   const de = navigator.language.toLowerCase().startsWith('de');
   const translations = {
+    productionSchedule: ['Availability every 15 min, device and system checks hourly, Flows every 6 h. Daily summary at 18:00 and weekly report on Sundays at 18:00.', 'Verfügbarkeit alle 15 Min., Geräte und System stündlich, Flows alle 6 Std. Tagesübersicht um 18 Uhr und Wochenbericht sonntags um 18 Uhr.'],
     tabOverview: ['Overview', '\u00dcbersicht'], tabHealth: ['Automation Health', 'Automation Health'], tabWatchdog: ['Device watch', 'Gerätewache'], tabManagement: ['Management', 'Verwaltung'],
     overviewTitle: ['System overview', 'System\u00fcbersicht'], overviewDescription: ['Choose a module or check its latest status at a glance.', 'W\u00e4hle eine Hauptfunktion oder pr\u00fcfe ihren letzten Status auf einen Blick.'],
     healthDescription: ['Analyzes flows, devices, apps and maintenance without making changes.', 'Analysiert Flows, Ger\u00e4te, Apps und Wartbarkeit, ohne \u00c4nderungen vorzunehmen.'], overviewNoScan: ['No scan available yet', 'Noch kein Scan vorhanden'], overviewLoading: ['Loading status...', 'Status wird geladen...'], overviewScore: ['Overall score', 'Gesamtscore'],
@@ -943,6 +945,11 @@
     byId('diagnostics-flow-alerts').checked = config.notifyNewFlowProblems === true;
     byId('diagnostics-digest').value = config.digest || 'off';
     byId('watchdog-check').value = config.checkHours;
+    byId('watchdog-production').checked = config.production === true;
+    for (const id of ['watchdog-check','watchdog-repeat','diagnostics-flow-alerts','diagnostics-digest']) byId(id).disabled = config.production === true;
+    byId('watchdog-production').onchange = () => {
+      for (const id of ['watchdog-check','watchdog-repeat','diagnostics-flow-alerts','diagnostics-digest']) byId(id).disabled = byId('watchdog-production').checked;
+    };
     byId('watchdog-stale').value = config.staleHours;
     byId('watchdog-repeat').value = config.repeatHours;
     byId('watchdog-battery-low').value = config.batteryLowPercent ?? 20;
@@ -974,6 +981,7 @@
   async function saveWatchdog() {
     const body = {
       enabled: byId('watchdog-enabled').checked, timeline: byId('watchdog-timeline').checked, flowTrigger: byId('watchdog-flow-trigger').checked,
+      production: byId('watchdog-production').checked,
       notifyNewFlowProblems: byId('diagnostics-flow-alerts').checked, digest: byId('diagnostics-digest').value,
       pushUserIds: watchdogOverview?.pushUsersError ? watchdogOverview.config.pushUserIds || [] : checkedIds('watchdog-users'),
       checkHours: Number(byId('watchdog-check').value), staleHours: Number(byId('watchdog-stale').value), repeatHours: Number(byId('watchdog-repeat').value),

@@ -192,7 +192,7 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
       previous.lastStatus='error'; previous.lastError=tr('The previous backup was interrupted. A retry will follow.');
       previous.nextAttemptAt=Date.now()+15*60*1000; this.homey.settings.set('schedule',previous);
     }
-    const tick=()=>this.scheduler.tick().catch(e=>this.error('Scheduler:',e.message));
+    const tick=()=>{if(!this.diagnosticTail && !this.productionWork)this.scheduler.tick().catch(e=>this.error('Scheduler:',e.message));};
     this.scheduleTimer=this.homey.setInterval(()=>{this.transfers.prune();this.jobs.prune();tick();},60*1000);
     tick();
     this.log('Backup Center '+this.homey.app.manifest.version);
@@ -405,7 +405,7 @@ module.exports = class HomeyBackupCenterApp extends Homey.App {
   }
 
   async exportBackup(progress=()=>{},publish=false) {
-    if(this.exportBusy)throw Error(tr('A backup is already running. Try again when it has finished.'));
+    if(this.exportBusy || this.diagnosticTail || this.productionWork)throw Error(tr('A backup is already running. Try again when it has finished.'));
     this.exportBusy=true;
     const started=Date.now();
     const phase=(name,counts={})=>{

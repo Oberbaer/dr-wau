@@ -51,6 +51,10 @@
     "en": "Adds a problem center, adaptive contact inactivity detection, per-reading diagnostics, scheduled Flow checks and optional digests.",
     "de": "Ergänzt Problemzentrale, adaptive Kontakterkennung, Diagnose einzelner Messwerte, automatische Flow-Prüfungen und optionale Zusammenfassungen."
   },
+  "1.2.0": {
+    "en": "Staggered monitoring with priority summaries, recovery notifications and persistent delivery receipts.",
+    "de": "Gestaffelte Überwachung mit Prioritätsberichten, Entwarnungen und dauerhaft gespeicherten Zustellbelegen."
+  },
   "1.1.1": {
     "en": "Keeps Automation Health operational when system metrics are restricted and reduces memory use during scans.",
     "de": "Automation Health läuft auch bei eingeschränkten Systemmetriken und benötigt beim Prüfen weniger Arbeitsspeicher."
